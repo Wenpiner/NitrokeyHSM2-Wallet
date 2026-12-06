@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<lint>
+    <!-- UniFFI 0.28.3 generated bindings wrap java.lang.ref.Cleaner (API 33+)
+         behind a runtime try/catch fallback to UniffiJnaCleaner for API < 33. -->
+    <issue id="NewApi">
+        <ignore path="**/generated/uniffi/**" />
+    </issue>
+</lint>

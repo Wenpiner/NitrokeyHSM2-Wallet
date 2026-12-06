@@ -60,6 +60,12 @@ android {
             kotlin.srcDir("build/generated/uniffi/kotlin")
         }
     }
+
+    lint {
+        lintConfig = file("lint.xml")
+        textReport = true
+        textOutput = file("stdout")
+    }
 }
 
 dependencies {
