@@ -3,6 +3,7 @@
 
 # JNA native bridge & structures (16 KB aligned libjnidispatch.so in JNA 5.16.0@aar)
 -keep class com.sun.jna.** { *; }
+-dontwarn java.awt.**
 -keep class * implements com.sun.jna.Structure$ByValue { *; }
 -keep class * extends com.sun.jna.Structure { *; }
 -keep class * implements com.sun.jna.Callback { *; }
