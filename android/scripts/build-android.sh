@@ -164,13 +164,24 @@ build_native_and_bindings() {
     fi
 
     echo "Generating UniFFI Kotlin bindings..."
+    local bindgen_lib="$unstripped_so"
+    if [[ ! -f "$bindgen_lib" ]]; then
+        bindgen_lib="$stripped_so"
+    fi
     (
         cd "$RUST_DIR"
         cargo run -p wallet-android-ffi --bin uniffi-bindgen -- generate \
-            --library ../android/app/src/main/jniLibs/arm64-v8a/libnitrokey_wallet_core.so \
+            --library "$bindgen_lib" \
             --language kotlin \
-            --out-dir ../android/app/build/generated/uniffi/kotlin
+            --out-dir "$uniffi_out"
     )
+
+    local expected_kt="$uniffi_out/uniffi/nitrokey_wallet_core/nitrokey_wallet_core.kt"
+    if [[ ! -f "$expected_kt" ]]; then
+        echo "Directory listing of $uniffi_out:" >&2
+        find "$uniffi_out" -maxdepth 4 >&2 || true
+        die "Expected UniFFI Kotlin binding not generated at $expected_kt"
+    fi
 }
 
 build_and_verify_apk() {

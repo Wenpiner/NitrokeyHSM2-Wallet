@@ -57,7 +57,7 @@ android {
 
     sourceSets {
         getByName("main") {
-            java.srcDir("build/generated/uniffi/kotlin")
+            kotlin.srcDir("build/generated/uniffi/kotlin")
         }
     }
 }

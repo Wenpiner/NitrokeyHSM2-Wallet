@@ -536,23 +536,23 @@ class WalletRepository(
             is WalletException.UsbCancelled -> WalletActionException.UsbCancelled()
             is WalletException.UsbTimeout -> WalletActionException.UsbTimeout()
             is WalletException.UnsupportedCcidExchangeMode ->
-                WalletActionException.UnsupportedCcidExchangeMode(e.vDwFeatures.toLong())
+                WalletActionException.UnsupportedCcidExchangeMode(e.dwFeatures.toLong())
             is WalletException.AppletNotFound -> WalletActionException.AppletNotFound()
             is WalletException.PinNotInitialized -> WalletActionException.PinNotInitialized()
             is WalletException.PinLocked -> WalletActionException.PinLocked()
             is WalletException.FinalTryConfirmationRequired ->
                 WalletActionException.FinalTryConfirmationRequired()
             is WalletException.InvalidPin ->
-                WalletActionException.InvalidPin(e.vRetriesRemaining.toInt())
+                WalletActionException.InvalidPin(e.retriesRemaining.toInt())
             is WalletException.KeyNotFound -> WalletActionException.KeyNotFound()
             is WalletException.AmbiguousKeyMatch -> WalletActionException.AmbiguousKeyMatch()
             is WalletException.PublicKeyMismatch -> WalletActionException.PublicKeyMismatch()
             is WalletException.DuplicatePublicKey ->
-                WalletActionException.DuplicatePublicKey(e.vExistingKeyId.toInt())
-            is WalletException.InvalidInput -> WalletActionException.InvalidInput(e.vMessage)
+                WalletActionException.DuplicatePublicKey(e.existingKeyId.toInt())
+            is WalletException.InvalidInput -> WalletActionException.InvalidInput(e.detail)
             is WalletException.ProtocolError ->
-                WalletActionException.ProtocolError(e.vStage, e.vSw?.toInt(), e.vMessage)
-            is WalletException.StorageError -> WalletActionException.StorageError(e.vMessage)
+                WalletActionException.ProtocolError(e.stage, e.sw?.toInt(), e.detail)
+            is WalletException.StorageError -> WalletActionException.StorageError(e.detail)
         }
 
         private fun WalletView.toSnapshot(): WalletSnapshot = WalletSnapshot(

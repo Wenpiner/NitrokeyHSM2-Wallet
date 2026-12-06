@@ -71,8 +71,8 @@ pub enum UsbIoError {
     Timeout,
     #[error("操作已取消")]
     Cancelled,
-    #[error("USB I/O 失败: {message}")]
-    IoFailure { message: String },
+    #[error("USB I/O 失败: {detail}")]
+    IoFailure { detail: String },
 }
 
 impl From<UsbIoError> for CoreUsbIoError {
@@ -84,7 +84,7 @@ impl From<UsbIoError> for CoreUsbIoError {
             UsbIoError::Disconnected => Self::Disconnected,
             UsbIoError::Timeout => Self::Timeout,
             UsbIoError::Cancelled => Self::Cancelled,
-            UsbIoError::IoFailure { message } => Self::IoFailure { message },
+            UsbIoError::IoFailure { detail } => Self::IoFailure { message: detail },
         }
     }
 }
@@ -381,16 +381,16 @@ pub enum WalletError {
     PublicKeyMismatch,
     #[error("该公钥已作为 ID {existing_key_id} 导入")]
     DuplicatePublicKey { existing_key_id: u8 },
-    #[error("参数无效: {message}")]
-    InvalidInput { message: String },
-    #[error("HSM 协议错误 ({stage}, SW={sw:?}): {message}")]
+    #[error("参数无效: {detail}")]
+    InvalidInput { detail: String },
+    #[error("HSM 协议错误 ({stage}, SW={sw:?}): {detail}")]
     ProtocolError {
         stage: String,
         sw: Option<u16>,
-        message: String,
+        detail: String,
     },
-    #[error("本地存储错误: {message}")]
-    StorageError { message: String },
+    #[error("本地存储错误: {detail}")]
+    StorageError { detail: String },
 }
 
 impl From<CoreWalletError> for WalletError {
@@ -418,11 +418,13 @@ impl From<CoreWalletError> for WalletError {
             CoreWalletError::DuplicatePublicKey { existing_key_id } => {
                 Self::DuplicatePublicKey { existing_key_id }
             }
-            CoreWalletError::InvalidInput { message } => Self::InvalidInput { message },
-            CoreWalletError::ProtocolError { stage, sw, message } => {
-                Self::ProtocolError { stage, sw, message }
-            }
-            CoreWalletError::StorageError { message } => Self::StorageError { message },
+            CoreWalletError::InvalidInput { message } => Self::InvalidInput { detail: message },
+            CoreWalletError::ProtocolError { stage, sw, message } => Self::ProtocolError {
+                stage,
+                sw,
+                detail: message,
+            },
+            CoreWalletError::StorageError { message } => Self::StorageError { detail: message },
         }
     }
 }
@@ -465,7 +467,7 @@ impl RawUsbBulkPipe for UsbPipeAdapter {
 #[uniffi::export]
 pub fn parse_key_id(input: String) -> Result<u8, WalletError> {
     core_parse_key_id(&input).map_err(|e| WalletError::InvalidInput {
-        message: e.to_string(),
+        detail: e.to_string(),
     })
 }
 
@@ -477,7 +479,7 @@ pub fn validate_address(chain: ChainKind, addr: String) -> Result<String, Wallet
 #[uniffi::export]
 pub fn parse_and_validate_amount(amount: String, decimals: u8) -> Result<String, WalletError> {
     let val = core_parse_amount(&amount, decimals).map_err(|e| WalletError::InvalidInput {
-        message: e.to_string(),
+        detail: e.to_string(),
     })?;
     Ok(val.to_string())
 }
@@ -490,14 +492,14 @@ pub fn estimate_tron_fee(input: TronFeeInput) -> Result<TronFeeEstimate, WalletE
 #[uniffi::export]
 pub fn tron_address_to_hex(base58: String) -> Result<String, WalletError> {
     core_tron_address_to_hex(&base58).map_err(|e| WalletError::InvalidInput {
-        message: e.to_string(),
+        detail: e.to_string(),
     })
 }
 
 #[uniffi::export]
 pub fn tron_hex_to_address(hex_41: String) -> Result<String, WalletError> {
     core_tron_hex_to_address(&hex_41).map_err(|e| WalletError::InvalidInput {
-        message: e.to_string(),
+        detail: e.to_string(),
     })
 }
 
@@ -519,7 +521,7 @@ impl WalletCoreSession {
         let trimmed = cache_path.trim();
         if trimmed.is_empty() {
             return Err(WalletError::InvalidInput {
-                message: "cache_path 不能为空".into(),
+                detail: "cache_path 不能为空".into(),
             });
         }
         let path = PathBuf::from(trimmed);
@@ -533,7 +535,7 @@ impl WalletCoreSession {
 
     pub fn load_wallet(&self) -> Result<WalletView, WalletError> {
         let store = self.store.lock().map_err(|_| WalletError::StorageError {
-            message: "钱包存储锁已中毒".into(),
+            detail: "钱包存储锁已中毒".into(),
         })?;
         let quarantined = self
             .quarantined_corrupt_file
@@ -550,22 +552,22 @@ impl WalletCoreSession {
 
     pub fn rename_account(&self, key_id: u8, nickname: String) -> Result<AccountView, WalletError> {
         let mut store = self.store.lock().map_err(|_| WalletError::StorageError {
-            message: "钱包存储锁已中毒".into(),
+            detail: "钱包存储锁已中毒".into(),
         })?;
         let slot = store.set_account_name(key_id, &nickname)?;
         store.save(&self.cache_path).map_err(|e| WalletError::StorageError {
-            message: e.to_string(),
+            detail: e.to_string(),
         })?;
         Ok(AccountView::from(&slot))
     }
 
     pub fn remove_account(&self, key_id: u8) -> Result<WalletView, WalletError> {
         let mut store = self.store.lock().map_err(|_| WalletError::StorageError {
-            message: "钱包存储锁已中毒".into(),
+            detail: "钱包存储锁已中毒".into(),
         })?;
         store.remove_account(key_id)?;
         store.save(&self.cache_path).map_err(|e| WalletError::StorageError {
-            message: e.to_string(),
+            detail: e.to_string(),
         })?;
         if let Ok(mut q) = self.quarantined_corrupt_file.lock() {
             *q = None;
@@ -600,7 +602,7 @@ impl WalletCoreSession {
         let safe_pin = SafePin::from_bytes(pin)?;
         if key_id > MAX_KEY_ID {
             return Err(WalletError::InvalidInput {
-                message: format!("CKA_ID 超出范围 (0-{})", MAX_KEY_ID),
+                detail: format!("CKA_ID 超出范围 (0-{})", MAX_KEY_ID),
             });
         }
 
@@ -614,7 +616,7 @@ impl WalletCoreSession {
         drop(label);
 
         let mut store = self.store.lock().map_err(|_| WalletError::StorageError {
-            message: "钱包存储锁已中毒".into(),
+            detail: "钱包存储锁已中毒".into(),
         })?;
         let view = WalletService::save_imported_account(
             &mut store,
@@ -645,7 +647,7 @@ impl WalletCoreSession {
         // 短锁读取目标账户与预期设备序列号快照，随即解锁
         let (expected_device_id, slot) = {
             let store = self.store.lock().map_err(|_| WalletError::StorageError {
-                message: "钱包存储锁已中毒".into(),
+                detail: "钱包存储锁已中毒".into(),
             })?;
             let cache = store.latest_device().ok_or(WalletError::KeyNotFound)?;
             let slot = cache
@@ -703,7 +705,7 @@ mod tests {
             ),
             (
                 CoreWalletError::InvalidInput { message: "bad amount".into() },
-                WalletError::InvalidInput { message: "bad amount".into() },
+                WalletError::InvalidInput { detail: "bad amount".into() },
             ),
             (
                 CoreWalletError::ProtocolError {
@@ -714,12 +716,12 @@ mod tests {
                 WalletError::ProtocolError {
                     stage: "STAGE_SIGN".into(),
                     sw: Some(0x6982),
-                    message: "not satisfied".into(),
+                    detail: "not satisfied".into(),
                 },
             ),
             (
                 CoreWalletError::StorageError { message: "io err".into() },
-                WalletError::StorageError { message: "io err".into() },
+                WalletError::StorageError { detail: "io err".into() },
             ),
         ];
 
