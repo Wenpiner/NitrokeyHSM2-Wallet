@@ -158,7 +158,11 @@ class UsbCcidBridge(
 
     override fun isCancelled(): Boolean = cancelled.get()
 
-    override fun close() {
+    override fun closeTransport() {
+        close()
+    }
+
+    fun close() {
         if (!closed.compareAndSet(false, true)) return
         permissionWaiter?.cancel()
         permissionWaiter = null

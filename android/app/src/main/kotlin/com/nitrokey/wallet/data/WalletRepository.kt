@@ -550,9 +550,9 @@ class WalletRepository(
             is WalletException.DuplicatePublicKey ->
                 WalletActionException.DuplicatePublicKey(e.existingKeyId.toInt())
             is WalletException.InvalidInput -> WalletActionException.InvalidInput(e.detail)
-            is WalletException.ProtocolError ->
+            is WalletException.ProtocolException ->
                 WalletActionException.ProtocolError(e.stage, e.sw?.toInt(), e.detail)
-            is WalletException.StorageError -> WalletActionException.StorageError(e.detail)
+            is WalletException.StorageException -> WalletActionException.StorageError(e.detail)
         }
 
         private fun WalletView.toSnapshot(): WalletSnapshot = WalletSnapshot(

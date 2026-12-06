@@ -33,7 +33,7 @@ pub trait UsbBulkTransport: Send + Sync {
     fn bulk_out(&self, data: Vec<u8>, timeout_ms: u32) -> Result<(), UsbIoError>;
     fn bulk_in(&self, max_len: u32, timeout_ms: u32) -> Result<Vec<u8>, UsbIoError>;
     fn is_cancelled(&self) -> bool;
-    fn close(&self);
+    fn close_transport(&self);
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -456,7 +456,7 @@ impl RawUsbBulkPipe for UsbPipeAdapter {
     }
 
     fn close(&mut self) {
-        self.0.close()
+        self.0.close_transport()
     }
 }
 
@@ -760,7 +760,7 @@ mod tests {
             fn is_cancelled(&self) -> bool {
                 false
             }
-            fn close(&self) {}
+            fn close_transport(&self) {}
         }
 
         let secret_pin = b"987654".to_vec();
