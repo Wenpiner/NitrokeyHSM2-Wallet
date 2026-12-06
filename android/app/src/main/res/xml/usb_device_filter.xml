@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Nitrokey HSM 2: VID 0x20A0 (8352), PID 0x4230 (16944) -->
+    <usb-device
+        vendor-id="8352"
+        product-id="16944" />
+</resources>

@@ -2,7 +2,7 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-A desktop client that turns a Nitrokey HSM 2 into an ETH / BSC / TRON hardware wallet. Private keys are generated and used for signing inside the HSM chip. The software on your computer only ever sees public keys and signatures.
+A macOS desktop client and native Android (USB-C OTG) companion client that turn a Nitrokey HSM 2 into an ETH / BSC / TRON hardware wallet. Private keys are generated and used for signing strictly inside the HSM chip; software on your computer or phone only ever sees public keys and signatures.
 
 > [!WARNING]
 > This is a personal hobby project. It has not been audited by any third party and is not affiliated with Nitrokey GmbH or CardContact.
@@ -12,68 +12,72 @@ A desktop client that turns a Nitrokey HSM 2 into an ETH / BSC / TRON hardware w
 
 Honestly, the reason is simple: I happened to have a Nitrokey HSM 2 lying around.
 
-It is a general-purpose HSM meant for PKI, CA root keys and code signing. But it supports the secp256k1 curve, which is exactly the curve Ethereum and TRON use. The device was already in the drawer and "the private key never leaves the chip" came for free, so I wrote a client to turn it into a usable cold-signing wallet.
+It is a general-purpose HSM meant for PKI, CA root keys and code signing. But it supports the secp256k1 curve, which is exactly the curve Ethereum and TRON use. The device was already in the drawer and "the private key never leaves the chip" came for free, so I wrote a client to turn it into a usable cold-signing wallet — first on macOS, and now with a companion native Android app (built for GrapheneOS) so you can check balances while away from your desk and sign on the go over USB-C OTG.
 
-### Why not just use a mobile wallet
+### Why not just use a mobile software wallet
 
-A mobile wallet ultimately keeps its private key or seed phrase on the phone. Even with Secure Enclave / StrongBox, the seed phrase still passes through app memory during creation, backup and recovery. Meanwhile iOS and Android 0days keep coming, and zero-click exploit chains are repeatedly found in the wild. Ordinary users have no way to know whether their phone is clean. In that environment I can't vouch for the security of any phone, so I'd rather not hand it a private key.
+A typical mobile wallet ultimately keeps its private key or seed phrase on the phone. Even with Secure Enclave / StrongBox, the seed phrase still passes through app memory during creation, backup and recovery. Meanwhile iOS and Android 0days keep coming, and ordinary users have no way to be certain a phone is clean.
 
-The HSM approach is different: the key is generated inside the chip, and no interface can read the plaintext key back out. Software on the host, including this project, never touches the private key. Even if the computer is fully compromised, the attacker cannot take the key itself.
+The HSM approach keeps the private key inside the smart-card chip: no interface can read the plaintext key back out. On Android, the client takes this boundary a step further by being **read-only import + hardware signing only** (keys and DKEK backups are still created only on desktop), using pure native Jetpack Compose + OkHttp with **no WebView** and **no `CAMERA` permission**, and communicating with the Nitrokey HSM 2 directly via a pure-Rust USB CCID / SmartCard-HSM engine.
 
 ### But it is not a dedicated hardware wallet
 
 An HSM guarantees the key can't be stolen. It does not guarantee that what gets signed is the transaction you meant to sign:
 
-- **No screen, no buttons.** The transaction is built and hashed on the computer; the HSM only sees a 32-byte digest. If the computer is compromised, malware can swap the recipient address the moment you click sign, and the HSM has no way to notice.
-- **The PIN is typed on the computer keyboard.** A keylogger can capture it and sign another transaction while the device is still plugged in.
-- **No seed phrase.** If the device is lost or broken, recovery depends on whether you set up a DKEK backup in advance (see below).
+- **No screen, no buttons.** Transactions are built and hashed on the computer or phone; the HSM only sees a 32-byte digest. If the host device is compromised, malware can swap the recipient address the moment you click sign, and the HSM has no way to notice.
+- **The PIN is entered on the computer or phone.** A keylogger or compromised OS/IME can capture it while the device is plugged in.
+- **Transient memory boundaries.** On Android, `PIN` and `CKA_LABEL` pass briefly through ART heap strings and UniFFI `RustBuffer` / JNA allocations before being zeroed (GrapheneOS `hardened_malloc` zeroes freed allocations immediately; stock Android does not guarantee byte-level zeroing on free).
+- **No seed phrase.** If the device is lost or broken, recovery depends on whether you set up a DKEK backup on desktop in advance.
 
-Hardware wallets such as Ledger, Trezor, Keystone and OneKey parse and show the recipient and amount **on the device's own screen**, require a physical confirmation on the device, and offer standard seed-phrase backup. This project can do none of that. They have also been through years of public audits and real-world attacks.
+Hardware wallets such as Ledger, Trezor, Keystone and OneKey parse and show the recipient and amount **on the device's own screen**, require a physical confirmation on the device, and offer standard seed-phrase backup. This project can do none of that.
 
 **Bottom line:** this project is for geeks who happen to own an HSM, want to understand hardware signing end to end, and are willing to take the risk themselves. For real assets, use a dedicated hardware wallet.
 
 ## Features
 
-- Create secp256k1 keys inside the HSM, or import keys already on the device
-- One key derives both an ETH / BSC address (EIP-55) and a TRON address (Base58Check)
-- Balances and history for ETH, USDT (ERC-20), BNB, USDT (BEP-20), TRX and USDT (TRC-20)
-- Build transfers and estimate fees (including TRON energy / bandwidth burn), sign on the hardware, then broadcast manually
-- Watch-only: viewing balances doesn't need the device; only create, import and sign ask for the PIN
-- Before signing, the public key is read back from the device and compared with the local cache, so the wrong key is never used
+- **Desktop (macOS) + Native Android (Kotlin / Jetpack Compose)**: shared offline Rust core (`wallet-core`) with zero network dependencies in Rust
+- **Desktop key lifecycle**: create `secp256k1` keys inside the HSM (`create_account`), import existing keys, and manage desktop DKEK backups via OpenSC
+- **Android read-only import & hardware signing**: import desktop-created keys via USB-C OTG (`CKA_ID` + `CKA_LABEL` + `PIN`) using a pure-Rust CCID (runtime T=1 TPDU + Short/Extended APDU) and read-only PKCS#15 engine — zero writes to HSM flash on mobile
+- **Multi-chain support**: balances, history, fee/TRON energy estimation, hardware signing, and manual broadcast for ETH, USDT (ERC-20), BNB, USDT (BEP-20), TRX, and USDT (TRC-20)
+- **Watch-only**: viewing balances and receiving QR codes (no camera permission) doesn't need the device; only key operations ask for the PIN
+- **Strict verification**: before signing, the public key is read back from the device and compared byte-for-byte with the local cache, and the recovered sender address from the signature is verified before returning the raw transaction
+- **Android hardening**: `FLAG_SECURE`, `filterTouchesWhenObscured`, `IME_FLAG_NO_PERSONALIZED_LEARNING`, zero auto-retry on `INS_VERIFY`, final-try power-off confirmation, configurable HTTPS RPCs + optional TronGrid API key
 
 ## Security at a glance
 
 | Threat | Protected | Notes |
 | --- | --- | --- |
-| Compromised computer steals the private key | ✅ | The key never leaves the HSM; no key material exists on the host |
-| Local cache file leaks | ✅ | The cache holds only public keys and addresses, no PIN or key label |
-| Device stolen | ⚠️ | Needs the User PIN; locks after the retry limit (3 by default) |
-| Compromised computer alters the transaction | ❌ | No screen on the device, so recipient and amount can't be verified independently |
-| Compromised computer captures the PIN and signs behind your back | ❌ | Unplug the device right after signing to shrink the window |
-| Device lost or broken | ⚠️ | No seed phrase; relies on a DKEK backup set up beforehand |
+| Compromised computer / phone steals the private key | ✅ | The key never leaves the HSM; no key material exists on the host |
+| Local cache file leaks | ✅ | `wallet_cache.json` holds only public keys, addresses, and optional local nicknames — no PIN or key label (`allowBackup="false"` on Android) |
+| Device stolen | ⚠️ | Needs the User PIN; locks after the retry limit (3 by default); Android blocks auto-retry and power-cycles before the final try |
+| Compromised computer / phone alters the transaction | ❌ | No screen on the HSM, so recipient and amount can't be verified independently |
+| Compromised computer / phone captures the PIN | ❌ | Unplug the device immediately after signing (Android powers off ICC on exit) |
+| Device lost or broken | ⚠️ | No seed phrase; relies on a DKEK backup set up beforehand on desktop |
 
-The full analysis is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#安全设计) (Chinese).
+Full details are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#安全设计) and [docs/ANDROID_BUILD.md](docs/ANDROID_BUILD.md#6-移动端无屏硬件威胁模型与内存残留披露) (Chinese).
 
 ## Quick start
 
-### Requirements
+### 1. macOS Desktop
 
-- macOS 11+ (the main development and test platform)
-- Rust stable toolchain
-- [OpenSC](https://github.com/OpenSC/OpenSC), which provides `opensc-pkcs11.so`, `pkcs11-tool` and `sc-hsm-tool`
+#### Requirements
+
+- macOS 11+
+- Rust toolchain (`rust/rust-toolchain.toml` pins `1.99.0`)
+- [OpenSC](https://github.com/OpenSC/OpenSC) (`opensc-pkcs11.so`, `pkcs11-tool`, `sc-hsm-tool`)
 - Nitrokey HSM 2 (or another SmartCard-HSM compatible device)
 
 ```bash
 brew install --cask opensc
 ```
 
-The app looks for `opensc-pkcs11.so` in `/Library/OpenSC/lib`, `/usr/local/lib`, `/opt/homebrew/lib` and `/usr/lib`, in that order. Set `PKCS11_MODULE` to override.
+The desktop app looks for `opensc-pkcs11.so` in `/Library/OpenSC/lib`, `/usr/local/lib`, `/opt/homebrew/lib` and `/usr/lib`, in that order. Set `PKCS11_MODULE` to override.
 
-### Build and run
+#### Build and run
 
 ```bash
 cd rust
-cargo run --release
+cargo run -p wallet-desktop --release
 
 # Or bundle as a .app and install into /Applications
 ./scripts/bundle-macos.sh             # add --no-install to bundle only
@@ -81,7 +85,7 @@ cargo run --release
 
 The bundle script uses ad-hoc signing and is only meant for your own machine.
 
-### Initialize the device (optional)
+#### Initialize the device (desktop only, optional)
 
 Only needed for a new device or a reset. **Initializing wipes every key on the device.**
 
@@ -92,7 +96,7 @@ sc-hsm-tool --initialize --so-pin <16-hex-SO-PIN> --pin <User-PIN>
 
 Don't keep the factory default PINs. If you want to back up keys, set up a DKEK **before** generating keys, following the [Nitrokey docs](https://docs.nitrokey.com/). Only keys generated afterwards can be exported in wrapped form.
 
-Keys can be created in the client, or created on the command line and then imported:
+Keys can be created in the desktop client, or created on the command line and then imported on desktop or Android:
 
 ```bash
 # --id is hex: 0x14 is CKA_ID 20 in the client
@@ -100,7 +104,7 @@ pkcs11-tool --module /Library/OpenSC/lib/opensc-pkcs11.so --login \
   --keypairgen --key-type EC:secp256k1 --label <label> --id 14
 ```
 
-### Environment variables
+#### Desktop environment variables
 
 | Variable | Description |
 | --- | --- |
@@ -109,48 +113,69 @@ pkcs11-tool --module /Library/OpenSC/lib/opensc-pkcs11.so --login \
 | `HSM_SLOT` | Use this PKCS#11 slot ID directly; takes precedence over `HSM_SN` |
 | `WALLET_CACHE_PATH` | Local cache path; defaults to `~/Library/Application Support/nitrokey-wallet/wallet_cache.json` |
 
-With none of these set, the app picks the only SmartCard-HSM token present. If it finds more than one, it reports an error listing the candidates.
+### 2. Android (Source-Only Self-Build)
+
+We do **not** publish pre-built signed APKs. Build from source using the locked toolchain (`Rust 1.99.0`, `cargo-ndk 3.5.4`, Android NDK `27.2.12479018`, JDK `17`, Gradle `8.11.1`):
+
+```bash
+./android/scripts/build-android.sh debug    # or release / so-only
+```
+
+See [docs/ANDROID_BUILD.md](docs/ANDROID_BUILD.md) for full instructions covering:
+- Toolchain setup and Gradle wrapper bootstrap
+- 16 KB ELF page alignment checks (`llvm-readelf -l`) and manifest permission verification
+- GrapheneOS sideloading, USB-C port settings, MTE testing, and read-only `测试 HSM 连接` diagnostics
 
 ## Usage
 
-The UI is currently in Chinese only; button names are given below with their on-screen text.
+The UI is currently in Chinese:
 
-1. Plug in the device, click "Add account" (添加账户), choose "Import existing key" (导入已有密钥) or "Create new key" (创建新密钥), then enter the key label, CKA_ID (0-254) and PIN
-2. The session closes as soon as the public key is read, and you can unplug the device. Balances and history no longer need it
-3. Start a transfer: enter the address and amount; the app queries chain data and estimates fees
-4. Confirm and sign: plug in the device, check the recipient, amount and fee in the dialog, then enter the label and PIN
-5. Signed transactions are **never broadcast automatically**. When everything looks right, click "Broadcast" (广播交易), or copy the raw transaction and broadcast it yourself
+1. **Desktop setup**: Plug in the HSM, click "添加账户" to create or import a `secp256k1` key (`CKA_LABEL`, `CKA_ID` `0-254`, `PIN`).
+2. **Android import**: Unlock your phone, plug in the Nitrokey HSM 2 via USB-C OTG, tap "导入账户", and enter `CKA_ID`, `CKA_LABEL`, `PIN`, and an optional local nickname. The hardware session powers off immediately afterward.
+3. **Watch-only**: Once imported, unplug the HSM. You can check balances, history, local nicknames, and receive QR codes offline from the HSM.
+4. **Sign & broadcast**: Build a transfer, plug in the HSM on the full-screen confirmation route, verify recipient, amount, and fee, and enter `CKA_LABEL` + `PIN`. Signed transactions are **never broadcast automatically** — unplug the HSM, then tap broadcast or copy the raw hex.
 
-The key label is never stored or displayed, so remember it yourself. It guards against picking the wrong key; it is not an extra password (reading labels doesn't require the PIN).
+The key label is never stored or displayed, so remember it yourself. It guards against picking the wrong key; it is not an extra password.
 
 ## Network and privacy
 
-The Rust core makes no network requests. The UI (WebView) talks directly to these public services to fetch balances and history and to broadcast transactions:
+The Rust core (`wallet-core`) makes no network requests. The desktop WebView (`rust/crates/wallet-desktop/src/ui/index.html`) and Android `OkHttpClient` (`ChainRpcClient.kt`, with redirects disabled and HTTPS-only enforced) talk directly to:
 
 - Ethereum: `ethereum-rpc.publicnode.com`, `eth.blockscout.com`
 - BSC: `bsc-rpc.publicnode.com`, `api.routescan.io`
 - TRON: `api.trongrid.io`
 
-These services can see the addresses you query and your IP. If that matters to you, change the constants at the top of `rust/src/ui/index.html` to point at your own nodes.
+On Android, you can configure custom HTTPS RPC URLs (verified against `eth_chainId`) and an optional `TRON-PRO-API-KEY` directly in Settings ("设置与安全"). On desktop, edit the constants at the top of `rust/crates/wallet-desktop/src/ui/index.html`.
 
 ## Current limitations
 
 - Ethereum mainnet, BSC mainnet and TRON mainnet only; assets limited to ETH / BNB / TRX and USDT on each chain
-- ETH / BSC use Legacy (EIP-155) transactions; EIP-1559 is not supported yet
-- Tested on macOS only; Linux is unverified (build with `--no-default-features` to drop `macos-pcsc`)
-- Android only has a USB CCID transport prototype, not a full app
-- The native PC/SC channel is an experimental fallback for when OpenSC is missing; it can't import or create keys, so treat PKCS#11 as the supported path
-- No reproducible builds and no signed release binaries; build from source yourself
+- ETH / BSC use Legacy (EIP-155) transactions; EIP-1559 is not supported
+- Android supports read-only key import and signing only (no on-device `create_account`, DKEK management, or `tags`/`chain_tags` editor)
+- Desktop tested on macOS with OpenSC; Android targets `arm64-v8a` (Android 10+ / GrapheneOS with 16 KB page alignment and MTE)
+- No reproducible container builds and no signed release binaries; build from source yourself
 
-## Development
+## Workspace & Development
+
+`rust/Cargo.toml` is a Cargo Workspace containing `crates/wallet-core`, `crates/wallet-desktop`, and `crates/wallet-android-ffi`:
 
 ```bash
+# Rust tests, mock demo, and lints
 cd rust
-cargo test                  # unit + integration tests (mock device, no hardware needed)
-cargo run --example demo    # walk through import and signing with a mock device
+cargo test                         # wallet-core + wallet-desktop tests
+cargo test -p wallet-core          # CCID, OpenSC golden fixtures, PKCS#15, chains, storage
+cargo test -p wallet-android-ffi   # UniFFI error mapping & redaction tests
+cargo run -p wallet-core --example demo
+cargo clippy --workspace --all-targets -- -D warnings
+
+# Android unit tests & lint (requires UniFFI Kotlin bindings generated first)
+cd ..
+./android/scripts/build-android.sh so-only
+cd android
+./gradlew testDebugUnitTest lintDebug
 ```
 
-The technical architecture is documented in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (Chinese).
+Technical architecture is documented in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (Chinese), and Android build & verification details are in [docs/ANDROID_BUILD.md](docs/ANDROID_BUILD.md) (Chinese).
 
 ## Security
 

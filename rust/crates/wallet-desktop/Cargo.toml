@@ -1,0 +1,29 @@
+[package]
+name = "wallet-desktop"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "Desktop WebView client for Nitrokey HSM 2 multi-chain hardware wallet"
+license.workspace = true
+
+[[bin]]
+name = "nitrokey-wallet"
+path = "src/main.rs"
+
+[dependencies]
+wallet-core = { path = "../wallet-core" }
+wry = "0.57.0"
+tao = "0.37.1"
+cryptoki = "0.12.1"
+secrecy = "0.10.3"
+anyhow = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+zeroize = { version = "1.8", features = ["derive"] }
+k256 = { version = "0.13", features = ["ecdsa", "sha256", "arithmetic"] }
+
+# macOS 原生菜单栏（Cmd+Q 退出、Cmd+C/V 复制粘贴）
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-foundation = { version = "0.3.2", features = ["NSString"] }
+objc2-app-kit = { version = "0.3.2", features = ["NSApplication", "NSMenu", "NSMenuItem", "NSResponder"] }

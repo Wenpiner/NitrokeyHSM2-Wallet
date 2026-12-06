@@ -1,0 +1,33 @@
+# Nitrokey HSM 2 / SmartCard-HSM USB CCID Reference Descriptor (Offline Synthetic Reference)
+# Note: Live hardware probing was skipped for offline Phase 2; values below reflect public
+# Nitrokey HSM 2 (VID 0x20A0, PID 0x4230) USB CCID Class Descriptor 0x21 specifications
+# plus Short/Extended APDU exchange mode reference values for dual-mode CcidTransport tests.
+
+[nitrokey_hsm_2_tpdu]
+usb_vid = 0x20A0
+usb_pid = 0x4230
+bInterfaceClass = 0x0B
+bDescriptorType = 0x21
+bLength = 54
+dwFeatures = 0x000104BA
+# Breakdown of dwFeatures = 0x000104BA:
+#   0x00000002 - Automatic parameter configuration based on ATR
+#   0x00000008 - Automatic ICC voltage selection
+#   0x00000010 - Automatic ICC clock frequency change
+#   0x00000020 - Automatic baud rate change
+#   0x00000080 - Automatic PPS made by the CCID
+#   0x00000400 - Automatic IFSD exchange as first exchange (T=1)
+#   0x00010000 - TPDU level exchanges with CCID
+dwMaxCCIDMessageLength = 271
+wMaxPacketSize = 64
+atr_example = 3BFE1800008131FE458031815448534D31738021408107FA
+
+[reference_short_apdu]
+dwFeatures = 0x000200BA
+dwMaxCCIDMessageLength = 271
+wMaxPacketSize = 64
+
+[reference_extended_apdu]
+dwFeatures = 0x000400BA
+dwMaxCCIDMessageLength = 4096
+wMaxPacketSize = 64

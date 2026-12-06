@@ -9,10 +9,22 @@ BUNDLE_ID="com.nitrokey.wallet"
 INSTALL_DIR="/Applications"
 
 cd "$(dirname "$0")/.."
-VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+VERSION=$(awk '
+    /^\[workspace\.package\]/ { in_section=1; next }
+    /^\[/ { in_section=0 }
+    in_section && /^version[[:space:]]*=/ {
+        gsub(/.*=[[:space:]]*"|".*/, "");
+        print;
+        exit
+    }
+' Cargo.toml)
+if [[ -z "$VERSION" ]]; then
+    echo "❌ 无法从 Cargo.toml [workspace.package] 提取 version" >&2
+    exit 1
+fi
 
 echo "🔨 编译 release..."
-cargo build --release
+cargo build --release -p wallet-desktop
 
 APP="target/release/${APP_NAME}.app"
 rm -rf "$APP"

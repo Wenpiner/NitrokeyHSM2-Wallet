@@ -1,0 +1,21 @@
+[package]
+name = "wallet-android-ffi"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "UniFFI 0.28.3 Android JNI bridge for Nitrokey HSM 2 wallet-core"
+license.workspace = true
+
+[lib]
+name = "nitrokey_wallet_core"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+
+[dependencies]
+wallet-core = { path = "../wallet-core" }
+uniffi = { version = "0.28.3", features = ["cli"] }
+thiserror = "1.0"
+zeroize = "1.8"

@@ -19,3 +19,8 @@ android/local.properties
 
 # 本地 AI 助手配置
 .claude/
+
+# Android native libraries & signing keys
+android/app/src/main/jniLibs/
+*.jks
+*.keystore
