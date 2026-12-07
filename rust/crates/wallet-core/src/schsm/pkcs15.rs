@@ -9,6 +9,12 @@ pub const SECP256K1_PRIME_P: [u8; 32] = [
     0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFE, 0xFF, 0xFF, 0xFC, 0x2F,
 ];
 
+/// X.509 SubjectPublicKeyInfo 算法 OID 值: id-ecPublicKey (1.2.840.10045.2.1)
+const OID_EC_PUBLIC_KEY_VAL: [u8; 7] = [0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01];
+
+/// X.509 EC 曲线 OID 值: secp256k1 (1.3.132.0.10)
+const OID_SECP256K1_VAL: [u8; 5] = [0x2B, 0x81, 0x04, 0x00, 0x0A];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ObjectTriplet {
     pub key_ref: u8,
@@ -187,23 +193,46 @@ pub fn parse_ef_c4_prkd(data: &[u8]) -> Option<PrkdEntry> {
     })
 }
 
-/// 解析 EE CVC (`EF.CExx`) 公钥：`7F21 -> 7F4E -> 7F49`；
-/// 若包含 Tag `81` 素数 `p` 且不等于 secp256k1 素数则返回 `Ok(None)`（安全跳过非 secp256k1）；
-/// 提取 Tag `86` 65 字节未压缩点并通过 `k256` 验证。
-pub fn parse_ef_ce_pubkey(data: &[u8]) -> Result<Option<Vec<u8>>, WalletError> {
-    let err = |msg: &str| WalletError::ProtocolError {
+fn pk15_pubkey_err(msg: impl Into<String>) -> WalletError {
+    WalletError::ProtocolError {
         stage: "STAGE_PK15_PUBKEY".into(),
         sw: None,
         message: msg.into(),
-    };
-    let (tag, cvc_val, _) = parse_tlv(data).ok_or_else(|| err("EF.CE CVC TLV 解析失败"))?;
-    if tag != 0x7F21 {
-        return Err(err("EF.CE 不是 CVC (0x7F21)"));
     }
+}
+
+/// 解析 `EF.CExx` 公钥（统一返回 65 字节未压缩 secp256k1 公钥点）：
+/// - `0x67`: BSI TR-03110 Authenticated CVC Request（内部包含 `0x7F21 -> 0x7F4E -> 0x7F49`）；
+/// - `0x7F21`: Plain CVC（`0x7F4E -> 0x7F49`）；
+/// - `0x30`: DER 编码 X.509 证书（`tbsCertificate -> subjectPublicKeyInfo`）。
+///
+/// 非 secp256k1（如其他椭圆曲线、RSA/Ed25519 等）安全返回 `Ok(None)` 跳过。
+pub fn parse_ef_ce_pubkey(data: &[u8]) -> Result<Option<Vec<u8>>, WalletError> {
+    let (tag, val, _) = parse_tlv(data).ok_or_else(|| pk15_pubkey_err("EF.CE TLV 解析失败"))?;
+    match tag {
+        0x67 => {
+            let inner_cvc = find_child_tlv(val, 0x7F21).ok_or_else(|| {
+                pk15_pubkey_err("EF.CE 认证 CVC 请求 (0x67) 缺少内部 CVC (0x7F21)")
+            })?;
+            parse_cvc_body_pubkey(inner_cvc)
+        }
+        0x7F21 => parse_cvc_body_pubkey(val),
+        0x30 => parse_x509_ec_pubkey(val),
+        _ => Err(pk15_pubkey_err(format!(
+            "EF.CE 不是支持的 CVC (0x67/0x7F21) 或 X.509 (0x30) 格式 (实际 Tag=0x{:02X})",
+            tag
+        ))),
+    }
+}
+
+/// 解析 CVC 载荷 (`7F21` 内容)：`7F4E -> 7F49`；
+/// 若包含 Tag `81` 素数 `p` 且不等于 secp256k1 素数则返回 `Ok(None)`；
+/// 提取 Tag `86` 65 字节未压缩点并通过 `k256` 验证。
+fn parse_cvc_body_pubkey(cvc_val: &[u8]) -> Result<Option<Vec<u8>>, WalletError> {
     let cert_body = find_child_tlv(cvc_val, 0x7F4E)
-        .ok_or_else(|| err("EF.CE CVC 缺少 7F4E"))?;
+        .ok_or_else(|| pk15_pubkey_err("EF.CE CVC 缺少 7F4E"))?;
     let pub_tmpl = find_child_tlv(cert_body, 0x7F49)
-        .ok_or_else(|| err("EF.CE CVC 缺少 7F49 公钥模板"))?;
+        .ok_or_else(|| pk15_pubkey_err("EF.CE CVC 缺少 7F49 公钥模板"))?;
 
     if let Some(prime_p) = find_child_tlv(pub_tmpl, 0x81) {
         let normalized_p = if prime_p.len() == 33 && prime_p[0] == 0x00 {
@@ -217,12 +246,93 @@ pub fn parse_ef_ce_pubkey(data: &[u8]) -> Result<Option<Vec<u8>>, WalletError> {
     }
 
     let raw_point = find_child_tlv(pub_tmpl, 0x86)
-        .ok_or_else(|| err("EF.CE 7F49 缺少公钥点 Tag 86"))?;
+        .ok_or_else(|| pk15_pubkey_err("EF.CE 7F49 缺少公钥点 Tag 86"))?;
     if raw_point.len() != 65 || raw_point[0] != 0x04 {
-        return Err(err("EF.CE 公钥点不是 65 字节未压缩格式"));
+        return Err(pk15_pubkey_err("EF.CE 公钥点不是 65 字节未压缩格式"));
     }
     VerifyingKey::from_sec1_bytes(raw_point)
-        .map_err(|_| err("EF.CE 公钥点不在 secp256k1 曲线上"))?;
+        .map_err(|_| pk15_pubkey_err("EF.CE 公钥点不在 secp256k1 曲线上"))?;
 
     Ok(Some(raw_point.to_vec()))
+}
+
+/// 解析 DER X.509 证书载荷 (`0x30` 内容)：`tbsCertificate -> subjectPublicKeyInfo`；
+/// 非 `id-ecPublicKey` 或非 `secp256k1` 曲线安全返回 `Ok(None)`，支持压缩/未压缩 SEC1 公钥点并统一输出 65 字节未压缩格式。
+fn parse_x509_ec_pubkey(cert_seq_val: &[u8]) -> Result<Option<Vec<u8>>, WalletError> {
+    let (tbs_tag, tbs_val, _) = parse_tlv(cert_seq_val)
+        .ok_or_else(|| pk15_pubkey_err("EF.CE X.509 tbsCertificate TLV 解析失败"))?;
+    if tbs_tag != 0x30 {
+        return Err(pk15_pubkey_err("EF.CE X.509 缺少 tbsCertificate (0x30)"));
+    }
+
+    // 1. version [0] EXPLICIT (0xA0, 可选) + serialNumber INTEGER (0x02)
+    let (first_tag, _, mut rest) = parse_tlv(tbs_val)
+        .ok_or_else(|| pk15_pubkey_err("EF.CE X.509 tbsCertificate 首字段解析失败"))?;
+    if first_tag == 0xA0 {
+        let (serial_tag, _, next_rest) = parse_tlv(rest)
+            .ok_or_else(|| pk15_pubkey_err("EF.CE X.509 缺少 serialNumber"))?;
+        if serial_tag != 0x02 {
+            return Err(pk15_pubkey_err("EF.CE X.509 serialNumber 不是 INTEGER (0x02)"));
+        }
+        rest = next_rest;
+    } else if first_tag != 0x02 {
+        return Err(pk15_pubkey_err("EF.CE X.509 缺少 version/serialNumber"));
+    }
+
+    // 2. 跳过 signature, issuer, validity, subject 四个必需的 SEQUENCE (0x30)
+    for _ in 0..4 {
+        let (tag, _, next_rest) = parse_tlv(rest)
+            .ok_or_else(|| pk15_pubkey_err("EF.CE X.509 tbsCertificate 字段不完整"))?;
+        if tag != 0x30 {
+            return Err(pk15_pubkey_err("EF.CE X.509 tbsCertificate 结构无效"));
+        }
+        rest = next_rest;
+    }
+
+    // 3. subjectPublicKeyInfo SEQUENCE (0x30)
+    let (spki_tag, spki_val, _) = parse_tlv(rest)
+        .ok_or_else(|| pk15_pubkey_err("EF.CE X.509 缺少 subjectPublicKeyInfo"))?;
+    if spki_tag != 0x30 {
+        return Err(pk15_pubkey_err("EF.CE X.509 subjectPublicKeyInfo 不是 SEQUENCE (0x30)"));
+    }
+
+    // 4. algorithm AlgorithmIdentifier SEQUENCE (0x30) -> (algorithm OID, namedCurve OID)
+    let (alg_tag, alg_val, spki_rest) = parse_tlv(spki_val)
+        .ok_or_else(|| pk15_pubkey_err("EF.CE X.509 SPKI algorithm 解析失败"))?;
+    if alg_tag != 0x30 {
+        return Err(pk15_pubkey_err("EF.CE X.509 SPKI algorithm 不是 SEQUENCE (0x30)"));
+    }
+    let (oid_tag, oid_val, alg_rest) = parse_tlv(alg_val)
+        .ok_or_else(|| pk15_pubkey_err("EF.CE X.509 缺少算法 OID"))?;
+    if oid_tag != 0x06 {
+        return Err(pk15_pubkey_err("EF.CE X.509 算法标识不是 OID (0x06)"));
+    }
+    if oid_val != OID_EC_PUBLIC_KEY_VAL {
+        return Ok(None);
+    }
+    let Some((curve_tag, curve_val, _)) = parse_tlv(alg_rest) else {
+        return Ok(None);
+    };
+    if curve_tag != 0x06 || curve_val != OID_SECP256K1_VAL {
+        return Ok(None);
+    }
+
+    // 5. subjectPublicKey BIT STRING (0x03)
+    let (bit_tag, bit_val, _) = parse_tlv(spki_rest)
+        .ok_or_else(|| pk15_pubkey_err("EF.CE X.509 缺少 subjectPublicKey"))?;
+    if bit_tag != 0x03 {
+        return Err(pk15_pubkey_err("EF.CE X.509 subjectPublicKey 不是 BIT STRING (0x03)"));
+    }
+    if bit_val.len() < 2 || bit_val[0] != 0x00 {
+        return Err(pk15_pubkey_err("EF.CE X.509 公钥 BIT STRING 格式无效"));
+    }
+
+    let raw_point = &bit_val[1..];
+    if raw_point.len() != 65 && raw_point.len() != 33 {
+        return Err(pk15_pubkey_err("EF.CE X.509 公钥点长度不是 65 或 33 字节"));
+    }
+    let vk = VerifyingKey::from_sec1_bytes(raw_point)
+        .map_err(|_| pk15_pubkey_err("EF.CE X.509 公钥点不在 secp256k1 曲线上"))?;
+
+    Ok(Some(vk.to_encoded_point(false).as_bytes().to_vec()))
 }

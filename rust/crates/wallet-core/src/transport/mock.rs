@@ -73,10 +73,14 @@ impl MockTransport {
         // 默认预置 EF.2F02 (首个 CVC 5F20 末尾 5 字节 "00001" 截去后等于 device_id)
         transport.set_ef_2f02_for_device_id(&device_id);
 
-        // 预置 key_ref=1: CKA_ID=0, label="ETH-Main", priv=[0x11; 32]
+        // 预置 key_ref=1: CKA_ID=0, label="ETH-Main", priv=[0x11; 32] (Plain CVC 0x7F21)
         transport.add_secp256k1_key(1, 0, b"ETH-Main", [0x11u8; 32]);
-        // 预置 key_ref=2: CKA_ID=20, UTF-8 中文 label="主钱包🔑", priv=[0x22; 32] (key_ref != CKA_ID)
-        transport.add_secp256k1_key(2, 20, "主钱包🔑".as_bytes(), [0x22u8; 32]);
+        // 预置 key_ref=2: CKA_ID=20, UTF-8 中文 label="主钱包🔑", priv=[0x22; 32] (Authenticated CVC Request 0x67, key_ref != CKA_ID)
+        let sk2 = SigningKey::from_bytes(&[0x22u8; 32].into()).unwrap();
+        let pub2 = sk2.verifying_key().to_encoded_point(false).as_bytes().to_vec();
+        let chr2 = format!("{}00002", device_id);
+        let ce2 = build_synthetic_authenticated_cvc_req(chr2.as_bytes(), &pub2, &SECP256K1_PRIME_P);
+        transport.add_secp256k1_key_with_ce(2, 20, "主钱包🔑".as_bytes(), [0x22u8; 32], ce2);
 
         transport
     }
@@ -105,10 +109,23 @@ impl MockTransport {
     pub fn add_secp256k1_key(&mut self, key_ref: u8, cka_id: u8, label: &[u8], priv_bytes: [u8; 32]) {
         let sk = SigningKey::from_bytes(&priv_bytes.into()).unwrap();
         let pub_bytes = sk.verifying_key().to_encoded_point(false).as_bytes().to_vec();
-        let c4 = build_synthetic_ec_prkd(label, cka_id, key_ref);
         let mut chr = self.device_id.as_bytes().to_vec();
         chr.extend_from_slice(format!("{:05}", key_ref).as_bytes());
         let ce = build_synthetic_cvc(&chr, &pub_bytes, &SECP256K1_PRIME_P);
+        self.add_secp256k1_key_with_ce(key_ref, cka_id, label, priv_bytes, ce);
+    }
+
+    pub fn add_secp256k1_key_with_ce(
+        &mut self,
+        key_ref: u8,
+        cka_id: u8,
+        label: &[u8],
+        priv_bytes: [u8; 32],
+        ce: Vec<u8>,
+    ) {
+        let sk = SigningKey::from_bytes(&priv_bytes.into()).unwrap();
+        let pub_bytes = sk.verifying_key().to_encoded_point(false).as_bytes().to_vec();
+        let c4 = build_synthetic_ec_prkd(label, cka_id, key_ref);
 
         self.files.insert(0xC400 | key_ref as u16, c4);
         self.files.insert(0xCE00 | key_ref as u16, ce);
@@ -474,4 +491,16 @@ pub fn build_synthetic_cvc(chr: &[u8], pub_uncompressed: &[u8], prime_p: &[u8; 3
     let mut cvc_inner = der_tlv(&[0x7F, 0x4E], &cert_body);
     cvc_inner.extend_from_slice(&der_tlv(&[0x5F, 0x37], &[0xAA; 64]));
     der_tlv(&[0x7F, 0x21], &cvc_inner)
+}
+
+/// 构造 BSI TR-03110 Authenticated CVC Request (`0x67`)，与真实 SmartCard-HSM 生成密钥后写入 `EF.CExx` 的字节布局一致
+pub fn build_synthetic_authenticated_cvc_req(
+    chr: &[u8],
+    pub_uncompressed: &[u8],
+    prime_p: &[u8; 32],
+) -> Vec<u8> {
+    let mut req_inner = build_synthetic_cvc(chr, pub_uncompressed, prime_p);
+    req_inner.extend_from_slice(&der_tlv(&[0x42], b"UTDICA00001"));
+    req_inner.extend_from_slice(&der_tlv(&[0x5F, 0x37], &[0xBB; 64]));
+    der_tlv(&[0x67], &req_inner)
 }

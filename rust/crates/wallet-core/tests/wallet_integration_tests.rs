@@ -6,10 +6,12 @@ use wallet_core::*;
 use wallet_core::backend::{probe_hsm_diagnostics, HsmBackend, SchsmReadSignBackend};
 use wallet_core::schsm::pkcs15::{
     parse_ef_2f02_device_id, parse_ef_c4_prkd, parse_ef_ce_pubkey, parse_object_list_triplets,
+    SECP256K1_PRIME_P,
 };
 use wallet_core::transport::ccid::CcidTransport;
 use wallet_core::transport::mock::{
-    build_synthetic_cvc, build_synthetic_ec_prkd, MockTransport,
+    build_synthetic_authenticated_cvc_req, build_synthetic_cvc, build_synthetic_ec_prkd,
+    MockTransport,
 };
 use wallet_core::transport::{RawUsbBulkPipe, Transport};
 
@@ -553,4 +555,154 @@ fn ccid_wtx_cap_20_frames_returns_timeout() {
     let mut ccid = CcidTransport::open(WtxSpamPipe { seq: 0, closed: false }).unwrap();
     let err = ccid.transmit_stage("STAGE_WTX", &[0x00, 0xA4, 0x04, 0x0C, 0x00]).unwrap_err();
     assert_eq!(err, WalletError::UsbTimeout);
+}
+
+// ---------------------------------------------------------------------------
+// 4. EF.CE 0x67 (Authenticated CVC Request) & 0x30 (X.509) 兼容性测试
+// ---------------------------------------------------------------------------
+
+fn test_der_tlv(tag: &[u8], val: &[u8]) -> Vec<u8> {
+    let mut out = tag.to_vec();
+    let l = val.len();
+    if l < 0x80 {
+        out.push(l as u8);
+    } else if l <= 0xFF {
+        out.push(0x81);
+        out.push(l as u8);
+    } else {
+        out.push(0x82);
+        out.push((l >> 8) as u8);
+        out.push(l as u8);
+    }
+    out.extend_from_slice(val);
+    out
+}
+
+fn build_synthetic_x509_cert(
+    include_version: bool,
+    alg_oid: &[u8],
+    curve_oid: Option<&[u8]>,
+    pub_point: &[u8],
+) -> Vec<u8> {
+    let mut tbs = Vec::new();
+    if include_version {
+        tbs.extend_from_slice(&test_der_tlv(&[0xA0], &test_der_tlv(&[0x02], &[0x02]))); // v3
+    }
+    tbs.extend_from_slice(&test_der_tlv(&[0x02], &[0x01])); // serialNumber
+    tbs.extend_from_slice(&test_der_tlv(&[0x30], &test_der_tlv(&[0x06], &[0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x04, 0x03, 0x02]))); // signature
+    tbs.extend_from_slice(&test_der_tlv(&[0x30], &[])); // issuer
+    tbs.extend_from_slice(&test_der_tlv(&[0x30], &[])); // validity
+    tbs.extend_from_slice(&test_der_tlv(&[0x30], &[])); // subject
+
+    let mut alg_inner = test_der_tlv(&[0x06], alg_oid);
+    if let Some(c) = curve_oid {
+        alg_inner.extend_from_slice(&test_der_tlv(&[0x06], c));
+    }
+    let mut bit_val = Vec::with_capacity(1 + pub_point.len());
+    bit_val.push(0x00); // unused bits = 0
+    bit_val.extend_from_slice(pub_point);
+
+    let mut spki_inner = test_der_tlv(&[0x30], &alg_inner);
+    spki_inner.extend_from_slice(&test_der_tlv(&[0x03], &bit_val));
+    tbs.extend_from_slice(&test_der_tlv(&[0x30], &spki_inner));
+
+    let mut cert_inner = test_der_tlv(&[0x30], &tbs);
+    cert_inner.extend_from_slice(&test_der_tlv(&[0x30], &[])); // signatureAlgorithm
+    cert_inner.extend_from_slice(&test_der_tlv(&[0x03], &[0x00, 0xAA])); // signatureValue
+    test_der_tlv(&[0x30], &cert_inner)
+}
+
+#[test]
+fn ef_ce_authenticated_cvc_req_0x67_and_x509_0x30_and_error_cases() {
+    let sk = SigningKey::from_bytes(&[0x33u8; 32].into()).unwrap();
+    let pub_65 = sk.verifying_key().to_encoded_point(false).as_bytes().to_vec();
+    let pub_33 = sk.verifying_key().to_encoded_point(true).as_bytes().to_vec();
+
+    // 1. 0x67 Authenticated CVC Request (真实 Nitrokey HSM 2 生成密钥后的 EF.CExx 格式)
+    let ce_67 = build_synthetic_authenticated_cvc_req(b"DENK020012300002", &pub_65, &SECP256K1_PRIME_P);
+    assert_eq!(parse_ef_ce_pubkey(&ce_67).unwrap(), Some(pub_65.clone()));
+
+    // 0x67 非 secp256k1 素数 p -> Ok(None) 安全跳过
+    let ce_67_non = build_synthetic_authenticated_cvc_req(b"DENK020012300003", &pub_65, &[0xFF; 32]);
+    assert_eq!(parse_ef_ce_pubkey(&ce_67_non).unwrap(), None);
+
+    // 0x67 缺少内层 0x7F21 -> STAGE_PK15_PUBKEY 协议错误
+    let ce_67_missing_cvc = test_der_tlv(&[0x67], &test_der_tlv(&[0x42], b"UTDICA00001"));
+    let err_missing = parse_ef_ce_pubkey(&ce_67_missing_cvc).unwrap_err();
+    assert!(matches!(
+        err_missing,
+        WalletError::ProtocolError { ref stage, .. } if stage == "STAGE_PK15_PUBKEY"
+    ));
+
+    // 0x67 截断 -> Err 且不 panic
+    assert!(parse_ef_ce_pubkey(&ce_67[..16]).is_err());
+
+    // 2. 0x30 DER X.509 证书
+    let oid_ec = [0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01];
+    let oid_secp256k1 = [0x2B, 0x81, 0x04, 0x00, 0x0A];
+    let oid_p256 = [0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07];
+    let oid_rsa = [0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01];
+
+    // v3 + 未压缩公钥
+    let x509_v3_uncomp = build_synthetic_x509_cert(true, &oid_ec, Some(&oid_secp256k1), &pub_65);
+    assert_eq!(parse_ef_ce_pubkey(&x509_v3_uncomp).unwrap(), Some(pub_65.clone()));
+
+    // v3 + 压缩公钥 -> 自动解压为 65 字节未压缩点
+    let x509_v3_comp = build_synthetic_x509_cert(true, &oid_ec, Some(&oid_secp256k1), &pub_33);
+    assert_eq!(parse_ef_ce_pubkey(&x509_v3_comp).unwrap(), Some(pub_65.clone()));
+
+    // v1 (无 [0] EXPLICIT version)
+    let x509_v1 = build_synthetic_x509_cert(false, &oid_ec, Some(&oid_secp256k1), &pub_65);
+    assert_eq!(parse_ef_ce_pubkey(&x509_v1).unwrap(), Some(pub_65.clone()));
+
+    // P-256 与 RSA -> Ok(None) 安全跳过
+    let x509_p256 = build_synthetic_x509_cert(true, &oid_ec, Some(&oid_p256), &pub_65);
+    assert_eq!(parse_ef_ce_pubkey(&x509_p256).unwrap(), None);
+    let x509_rsa = build_synthetic_x509_cert(true, &oid_rsa, None, &[0x01, 0x02, 0x03]);
+    assert_eq!(parse_ef_ce_pubkey(&x509_rsa).unwrap(), None);
+
+    // 截断 / 畸形 X.509 -> Err 且不 panic
+    assert!(parse_ef_ce_pubkey(&x509_v3_uncomp[..20]).is_err());
+    let malformed_x509 = test_der_tlv(&[0x30], &test_der_tlv(&[0x04], &[0x00]));
+    assert!(parse_ef_ce_pubkey(&malformed_x509).is_err());
+
+    // 3. 未知外层 Tag (如 0x55) -> 返回包含实际 Tag 提示的 STAGE_PK15_PUBKEY 错误
+    let unknown_ce = test_der_tlv(&[0x55], &[0x01, 0x02]);
+    let err_unknown = parse_ef_ce_pubkey(&unknown_ce).unwrap_err();
+    assert!(matches!(
+        err_unknown,
+        WalletError::ProtocolError { ref stage, ref message, .. }
+            if stage == "STAGE_PK15_PUBKEY" && message.contains("0x55")
+    ));
+}
+
+#[test]
+fn schsm_import_and_sign_supports_0x67_and_0x30_ef_ce() {
+    let mut mock = MockTransport::new("DENK0200123", "648219");
+    let priv4 = [0x44u8; 32];
+    let sk4 = SigningKey::from_bytes(&priv4.into()).unwrap();
+    let pub4 = sk4.verifying_key().to_encoded_point(false).as_bytes().to_vec();
+    let x509_ce4 = build_synthetic_x509_cert(
+        true,
+        &[0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01],
+        Some(&[0x2B, 0x81, 0x04, 0x00, 0x0A]),
+        &pub4,
+    );
+    mock.add_secp256k1_key_with_ce(4, 40, b"X509-Key", priv4, x509_ce4);
+
+    let pin = SafePin::from_bytes(b"648219".to_vec()).unwrap();
+    let mut backend = SchsmReadSignBackend::open(mock, &pin, false).unwrap();
+
+    // key_ref=2 (CKA_ID=20, 0x67 Authenticated CVC Request)
+    let label_67 = ZeroizingLabel::from_str_trimmed("主钱包🔑").unwrap();
+    let (_, pk_67) = WalletService::read_import_account(&mut backend, 20, &label_67).unwrap();
+    let sig_67 = backend.sign_by_label_id(&label_67, 20, &[0x11u8; 32], &pk_67).unwrap();
+    assert!(sig_67.v <= 1);
+
+    // key_ref=4 (CKA_ID=40, 0x30 X.509 Certificate)
+    let label_x509 = ZeroizingLabel::from_str_trimmed("X509-Key").unwrap();
+    let (_, pk_x509) = WalletService::read_import_account(&mut backend, 40, &label_x509).unwrap();
+    assert_eq!(pk_x509, pub4);
+    let sig_x509 = backend.sign_by_label_id(&label_x509, 40, &[0x22u8; 32], &pk_x509).unwrap();
+    assert!(sig_x509.v <= 1);
 }
