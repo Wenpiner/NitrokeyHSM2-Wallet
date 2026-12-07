@@ -296,6 +296,7 @@ data class TronTriggerTx(
 @Serializable
 data class TronTriggerConstantResponse(
     val result: TronTriggerResult? = null,
+    @SerialName("constant_result") val constantResult: List<String> = emptyList(),
     @SerialName("energy_used") val energyUsed: Long? = null,
     val transaction: TronTriggerTx? = null,
 )

@@ -101,6 +101,7 @@ class ChainRpcClient(
     private val tronGapMs: Long = ChainConstants.TRON_RATE_LIMIT_GAP_MS,
     private val tronRetryBaseMs: Long = ChainConstants.TRON_RETRY_BASE_MS,
     private val requireHttps: Boolean = true,
+    private val tronHistoryFallbackBaseUrl: String = ChainConstants.DEFAULT_TRONGRID_URL,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val sleeper: suspend (Long) -> Unit = { delay(it) },
 ) {
@@ -500,7 +501,18 @@ class ChainRpcClient(
     // =====================================================================
 
     suspend fun fetchTronOverview(address: String): TronOverview = coroutineScope {
-        val accDeferred = async { tronGet("/v1/accounts/$address") }
+        val addrHex = TronAddressCodec.base58ToHex(address)
+        val balanceOfParamHex = pad32(addrHex.removePrefix("41"))
+
+        val accDeferred = async {
+            tronPost(
+                "/wallet/getaccount",
+                buildJsonObject {
+                    put("address", address)
+                    put("visible", true)
+                },
+            )
+        }
         val resDeferred = async {
             tronPost(
                 "/wallet/getaccountresource",
@@ -510,25 +522,39 @@ class ChainRpcClient(
                 },
             )
         }
-
-        val accResp = json.decodeFromString<TronAccountsResponse>(accDeferred.await())
-        val resResp = json.decodeFromString<TronAccountResourceResponse>(resDeferred.await())
-
-        val acc = accResp.data.firstOrNull()
-        var usdt = BigInteger.ZERO
-        for (tokenMap in acc?.trc20.orEmpty()) {
-            val raw = tokenMap[ChainConstants.TRON_USDT_CONTRACT]
-            if (raw != null) {
-                usdt = raw.toBigIntegerOrNull() ?: BigInteger.ZERO
-            }
+        val usdtDeferred = async {
+            tronPost(
+                "/wallet/triggerconstantcontract",
+                buildJsonObject {
+                    put("owner_address", ChainConstants.TRON_USDT_CONTRACT)
+                    put("contract_address", ChainConstants.TRON_USDT_CONTRACT)
+                    put("function_selector", "balanceOf(address)")
+                    put("parameter", balanceOfParamHex)
+                    put("visible", true)
+                },
+            )
         }
+
+        val accObj = json.parseToJsonElement(accDeferred.await()).jsonObject
+        val resResp = json.decodeFromString<TronAccountResourceResponse>(resDeferred.await())
+        val usdtResp = json.decodeFromString<TronTriggerConstantResponse>(usdtDeferred.await())
+
+        if (usdtResp.result?.result == false) {
+            val msg = decodeHexMsg(usdtResp.result.message.orEmpty())
+            throw ChainRpcException.RpcErrorException(message = "查询 TRON USDT 余额失败：$msg")
+        }
+
+        val activated = accObj.isNotEmpty() && (accObj["address"] != null || accObj["balance"] != null)
+        val nativeSun = accObj["balance"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: 0L
+        val usdt = usdtResp.constantResult.firstOrNull()?.let(::parseHexBigInt) ?: BigInteger.ZERO
+
         val freeNetAvail = max(0L, resResp.freeNetLimit - resResp.freeNetUsed)
         val stakedNetAvail = max(0L, resResp.netLimit - resResp.netUsed)
         val energyAvail = max(0L, resResp.energyLimit - resResp.energyUsed)
 
         TronOverview(
-            activated = acc != null,
-            nativeSun = acc?.balance ?: 0L,
+            activated = activated,
+            nativeSun = nativeSun,
             usdtRaw = usdt,
             energyLimit = resResp.energyLimit,
             energyAvail = energyAvail,
@@ -679,11 +705,11 @@ class ChainRpcClient(
         val meHex = TronAddressCodec.base58ToHex(address).lowercase()
         val (txResp, trc20Resp, partial) = settleBoth(
             {
-                val raw = tronGet("/v1/accounts/$address/transactions?limit=30&only_confirmed=true")
+                val raw = tronV1GetWithFallback("/v1/accounts/$address/transactions?limit=30&only_confirmed=true")
                 json.decodeFromString<TronTxListResponse>(raw)
             },
             {
-                val raw = tronGet(
+                val raw = tronV1GetWithFallback(
                     "/v1/accounts/$address/transactions/trc20?limit=10&contract_address=${ChainConstants.TRON_USDT_CONTRACT}",
                 )
                 json.decodeFromString<TronTrc20ListResponse>(raw)
@@ -785,6 +811,27 @@ class ChainRpcClient(
         }
         val strErr = (resultEl as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
         throw ChainRpcException.RpcErrorException(message = strErr ?: msg.ifBlank { "查询失败" })
+    }
+
+    private suspend fun tronV1GetWithFallback(pathAndQuery: String): String {
+        val cfg = configProvider()
+        val base = cfg.tronRpcUrl.trimEnd('/')
+        val fallbackBase = tronHistoryFallbackBaseUrl.trimEnd('/')
+        return try {
+            tronGet(pathAndQuery)
+        } catch (e: ChainRpcException.HttpStatusException) {
+            if (e.statusCode in setOf(400, 404, 405, 501) &&
+                fallbackBase.isNotEmpty() &&
+                !base.equals(fallbackBase, ignoreCase = true)
+            ) {
+                tronQueuedExecute {
+                    val headers = tronHeaders(cfg.tronGridApiKey)
+                    getString("$fallbackBase$pathAndQuery", headers = headers, timeoutMs = 15_000L)
+                }
+            } else {
+                throw e
+            }
+        }
     }
 
     private suspend fun tronGet(pathAndQuery: String): String {

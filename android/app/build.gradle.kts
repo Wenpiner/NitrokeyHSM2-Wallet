@@ -13,11 +13,11 @@ android {
     val appVersionName = (project.findProperty("appVersionName") as String?)
         ?.trim()?.takeIf { it.isNotEmpty() }
         ?: System.getenv("ANDROID_VERSION_NAME")?.trim()?.takeIf { it.isNotEmpty() }
-        ?: "0.1.4"
+        ?: "0.1.5"
     val appVersionCode = (project.findProperty("appVersionCode") as String?)
         ?.trim()?.toIntOrNull()
         ?: System.getenv("ANDROID_VERSION_CODE")?.trim()?.toIntOrNull()
-        ?: 104
+        ?: 105
 
     defaultConfig {
         applicationId = "com.nitrokey.wallet"

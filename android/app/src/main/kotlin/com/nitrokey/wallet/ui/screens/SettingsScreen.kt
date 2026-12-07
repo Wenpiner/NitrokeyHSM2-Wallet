@@ -195,7 +195,10 @@ fun SettingsScreen(
                 },
                 singleLine = true,
                 enabled = !uiState.settingsSaving,
-                label = { Text("TRON HTTPS 节点 (TronGrid)") },
+                label = { Text("TRON HTTPS 节点 (FullNode / TronGrid)") },
+                supportingText = {
+                    Text("支持 TronGrid、Chainstack、ZAN 等标准 FullNode 地址（勿带 /jsonrpc 后缀）")
+                },
                 modifier = Modifier.fillMaxWidth(),
             )
 

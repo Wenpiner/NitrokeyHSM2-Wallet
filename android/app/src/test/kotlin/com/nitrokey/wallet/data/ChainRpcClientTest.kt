@@ -56,6 +56,7 @@ class ChainRpcClientTest {
         tronGapMs: Long = 0L,
         tronRetryBaseMs: Long = 1L,
         requireHttps: Boolean = false,
+        tronHistoryFallbackBaseUrl: String = server.url("/trongrid-fallback").toString().trimEnd('/'),
         clockMs: () -> Long = { System.currentTimeMillis() },
         sleeper: suspend (Long) -> Unit = {},
     ): ChainRpcClient = ChainRpcClient(
@@ -64,6 +65,7 @@ class ChainRpcClientTest {
         tronGapMs = tronGapMs,
         tronRetryBaseMs = tronRetryBaseMs,
         requireHttps = requireHttps,
+        tronHistoryFallbackBaseUrl = tronHistoryFallbackBaseUrl,
         clockMs = clockMs,
         sleeper = sleeper,
     )
@@ -377,6 +379,74 @@ class ChainRpcClientTest {
 
         val genericIo = ChainRpcClient.classifyNetworkFailure(SocketException("Connection reset"))
         assertTrue(genericIo is ChainRpcException.NetworkIoException)
+    }
+
+    @Test
+    fun `fetchTronOverview uses FullNode wallet endpoints without calling v1 accounts`() = runTest {
+        val observedPaths = Collections.synchronizedList(mutableListOf<String>())
+        var accountBody = """{"address":"TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t","balance":25000000}"""
+        var usdtHex = "0000000000000000000000000000000000000000000000000000000000989680" // 10_000_000 (10 USDT)
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                observedPaths.add(path)
+                return when (path) {
+                    "/tron/wallet/getaccount" -> MockResponse().setBody(accountBody)
+                    "/tron/wallet/getaccountresource" -> MockResponse().setBody(
+                        """{"freeNetLimit":600,"freeNetUsed":100,"NetLimit":1000,"NetUsed":200,"EnergyLimit":50000,"EnergyUsed":5000}""",
+                    )
+                    "/tron/wallet/triggerconstantcontract" -> MockResponse().setBody(
+                        """{"result":{"result":true},"constant_result":["$usdtHex"]}""",
+                    )
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val client = createClient()
+        val ov = client.fetchTronOverview("TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t")
+        assertTrue(ov.activated)
+        assertEquals(25_000_000L, ov.nativeSun)
+        assertEquals(BigInteger.valueOf(10_000_000L), ov.usdtRaw)
+        assertEquals(45_000L, ov.energyAvail)
+        assertEquals(1300L, ov.netAvail)
+        assertTrue(observedPaths.none { it.contains("/v1/accounts") })
+
+        // Unactivated account returns {}
+        accountBody = "{}"
+        usdtHex = "0000000000000000000000000000000000000000000000000000000000000000"
+        val unactivated = client.fetchTronOverview("TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t")
+        assertFalse(unactivated.activated)
+        assertEquals(0L, unactivated.nativeSun)
+        assertEquals(BigInteger.ZERO, unactivated.usdtRaw)
+    }
+
+    @Test
+    fun `fetchTronTransactions falls back to TronGrid when custom FullNode returns 404 or 400 on v1`() = runTest {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.startsWith("/tron/v1/accounts/") -> MockResponse().setResponseCode(404)
+                    path.startsWith("/trongrid-fallback/v1/accounts/") && path.contains("/transactions/trc20") ->
+                        MockResponse().setBody(
+                            """{"data":[{"transaction_id":"tron_usdt_1","block_timestamp":1700000002000,"from":"TFromAddr1111111111111111111111111","to":"TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t","value":"5000000","token_info":{"decimals":6}}]}""",
+                        )
+                    path.startsWith("/trongrid-fallback/v1/accounts/") ->
+                        MockResponse().setBody("""{"data":[]}""")
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val client = createClient()
+        val history = client.fetchTronTransactions("TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t")
+        assertFalse(history.partial)
+        assertEquals(1, history.items.size)
+        assertEquals("tron_usdt_1", history.items[0].hash)
+        assertEquals("USDT", history.items[0].assetSymbol)
+        assertEquals(BigInteger.valueOf(5_000_000L), history.items[0].amountRaw)
     }
 
     private class InMemorySharedPreferences : SharedPreferences {
