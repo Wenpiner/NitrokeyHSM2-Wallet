@@ -81,7 +81,7 @@ android/
 ├── scripts/build-android.sh             统一构建脚本（so-only / debug / release + 16 KB ELF 对齐检查）
 └── app/src/
     ├── main/
-    │   ├── AndroidManifest.xml          allowBackup=false、extractNativeLibs=false、无 CAMERA 权限
+    │   ├── AndroidManifest.xml          allowBackup=false、extractNativeLibs=false、按需运行时 CAMERA 扫码权限
     │   ├── res/xml/                     usb_device_filter（0x20A0:0x4230）、network_security_config、backup 排除规则
     │   └── kotlin/com/nitrokey/wallet/
     │       ├── usb/                     UsbCcidBridge.kt、UsbCcidDescriptorParser.kt
@@ -227,7 +227,7 @@ HSM 是唯一被假定绝对可信的组件。桌面主机与手机在未被攻�
 | 暴力试错锁死 HSM | 零自动重试 `INS_VERIFY`；剩余 1 次前先 `IccPowerOff`、清零缓冲并弹窗确认后重新输入 |
 | 缓存被篡改或替换卡内公钥 | 签名前逐字节回读比对公钥，签名后从签名恢复发送方地址再核对 |
 | 畸形签名 / 签名可延展 | 强制 low-s 规范化，`v` 由公钥恢复确定 |
-| 截屏 / 界面遮罩劫持（Android） | 全程原生 Compose（无 WebView、无 CAMERA 权限），主窗口与认证弹窗强制 `FLAG_SECURE` 与 `filterTouchesWhenObscured` |
+| 截屏 / 界面遮罩劫持（Android） | 全程原生 Compose（无 WebView；`CAMERA` 仅扫码时按需本地解码），主窗口与认证弹窗强制 `FLAG_SECURE` 与 `filterTouchesWhenObscured` |
 | 静默后台签名或自动广播 | 每次签名须重新输入 `CKA_LABEL` 与 PIN；签名后立即释放会话，绝不自动广播 |
 
 ### 它防不住什么

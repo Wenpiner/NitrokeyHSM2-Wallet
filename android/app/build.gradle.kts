@@ -10,12 +10,21 @@ android {
     namespace = "com.nitrokey.wallet"
     compileSdk = 35
 
+    val appVersionName = (project.findProperty("appVersionName") as String?)
+        ?.trim()?.takeIf { it.isNotEmpty() }
+        ?: System.getenv("ANDROID_VERSION_NAME")?.trim()?.takeIf { it.isNotEmpty() }
+        ?: "0.1.4"
+    val appVersionCode = (project.findProperty("appVersionCode") as String?)
+        ?.trim()?.toIntOrNull()
+        ?: System.getenv("ANDROID_VERSION_CODE")?.trim()?.toIntOrNull()
+        ?: 104
+
     defaultConfig {
         applicationId = "com.nitrokey.wallet"
         minSdk = 29
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
 
         ndk {
             abiFilters += "arm64-v8a"
@@ -47,6 +56,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {
@@ -81,6 +91,10 @@ dependencies {
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.material.icons.extended)
     implementation(libs.androidx.navigation.compose)
+    implementation(libs.androidx.camera.core)
+    implementation(libs.androidx.camera.camera2)
+    implementation(libs.androidx.camera.lifecycle)
+    implementation(libs.androidx.camera.view)
 
     implementation(libs.okhttp)
     implementation(libs.kotlinx.serialization.json)

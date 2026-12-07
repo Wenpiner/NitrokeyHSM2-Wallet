@@ -7,6 +7,11 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.CreationExtras
+import com.nitrokey.wallet.BuildConfig
+import com.nitrokey.wallet.data.AppUpdateCheckResult
+import com.nitrokey.wallet.data.AppUpdateClient
+import com.nitrokey.wallet.data.AppUpdateException
+import com.nitrokey.wallet.data.AppUpdateRelease
 import com.nitrokey.wallet.data.ChainConstants
 import com.nitrokey.wallet.data.ChainRpcException
 import com.nitrokey.wallet.data.EvmOverview
@@ -75,6 +80,24 @@ sealed class BroadcastStatus {
     data class Error(val message: String, val isPermissionDenied: Boolean = false) : BroadcastStatus()
 }
 
+sealed class AppUpdateState {
+    data object Idle : AppUpdateState()
+    data object Checking : AppUpdateState()
+    data class UpToDate(val latestTag: String, val releaseUrl: String) : AppUpdateState()
+    data class Available(val release: AppUpdateRelease) : AppUpdateState()
+    data class Downloading(
+        val release: AppUpdateRelease,
+        val downloadedBytes: Long,
+        val totalBytes: Long,
+    ) : AppUpdateState()
+    data class ReadyToInstall(
+        val release: AppUpdateRelease,
+        val apkFilePath: String,
+        val sha256Hex: String,
+    ) : AppUpdateState()
+    data class Error(val message: String, val releaseUrl: String) : AppUpdateState()
+}
+
 data class WalletUiState(
     val wallet: WalletSnapshot? = null,
     val selectedChain: WalletChain = WalletChain.ETH,
@@ -132,6 +155,9 @@ data class WalletUiState(
     val diagnosticsBusy: Boolean = false,
     val diagnosticsResult: HsmConnectionDiagnostics? = null,
     val diagnosticsError: String? = null,
+
+    // In-app GitHub Releases updater
+    val appUpdateState: AppUpdateState = AppUpdateState.Idle,
 )
 
 class WalletViewModel(
@@ -150,6 +176,7 @@ class WalletViewModel(
         savedStateHandle.getStateFlow(KEY_PENDING_SIGNED_TX, null)
 
     private var watchOnlyRefreshJob: Job? = null
+    private var appUpdateJob: Job? = null
 
     init {
         loadCachedWallet()
@@ -215,14 +242,18 @@ class WalletViewModel(
         watchOnlyRefreshJob?.cancel()
         watchOnlyRefreshJob = null
         _uiState.update { state ->
+            val accounts = state.wallet?.accounts.orEmpty()
             val chain = initialChain ?: state.selectedChain
+            val candidateKeyId = keyId ?: state.transferAccountKeyId
+            val resolvedKeyId = candidateKeyId?.takeIf { id -> accounts.any { it.keyId == id } }
+                ?: accounts.firstOrNull()?.keyId
             state.copy(
-                transferAccountKeyId = keyId ?: state.transferAccountKeyId
-                    ?: state.wallet?.accounts?.firstOrNull()?.keyId,
+                transferAccountKeyId = resolvedKeyId,
                 transferChain = chain,
                 transferError = null,
             )
         }
+        ensureTransferAccountOverviewLoaded(force = false)
     }
 
     // =====================================================================
@@ -519,9 +550,16 @@ class WalletViewModel(
         try {
             val updated = gateway.removeAccount(keyId)
             _uiState.update { state ->
+                val nextTransferKeyId = if (state.transferAccountKeyId == keyId) {
+                    updated.accounts.firstOrNull()?.keyId
+                } else {
+                    state.transferAccountKeyId
+                }
                 state.copy(
                     wallet = updated,
                     accountEditBusy = false,
+                    transferAccountKeyId = nextTransferKeyId,
+                    preparedTransfer = if (state.transferAccountKeyId == keyId) null else state.preparedTransfer,
                 )
             }
             onDone()
@@ -547,6 +585,7 @@ class WalletViewModel(
                 preparedTransfer = null,
             )
         }
+        ensureTransferAccountOverviewLoaded(force = false)
     }
 
     fun updateTransferAsset(asset: WalletAsset) {
@@ -566,6 +605,27 @@ class WalletViewModel(
                 transferError = null,
                 preparedTransfer = null,
             )
+        }
+        ensureTransferAccountOverviewLoaded(force = false)
+    }
+
+    fun refreshTransferAccountBalance() {
+        ensureTransferAccountOverviewLoaded(force = true)
+    }
+
+    private fun ensureTransferAccountOverviewLoaded(force: Boolean) {
+        val state = _uiState.value
+        val acc = state.wallet?.accounts?.firstOrNull { it.keyId == state.transferAccountKeyId } ?: return
+        val chain = state.transferChain
+        val address = acc.addressFor(chain)
+        val key = cacheKey(chain, address)
+        watchOnlyRefreshJob?.cancel()
+        watchOnlyRefreshJob = null
+        if (!force && state.overviews[key] is AsyncLoadState.Success) {
+            return
+        }
+        watchOnlyRefreshJob = viewModelScope.launch {
+            fetchOverviewInternal(chain, address)
         }
     }
 
@@ -628,6 +688,17 @@ class WalletViewModel(
             try {
                 val prepared = if (chain.isEvm) {
                     val ov = gateway.fetchEvmOverview(chain, from)
+                    val summary = ChainBalanceSummary(
+                        nativeRaw = ov.nativeWei,
+                        usdtRaw = ov.usdtRaw,
+                        nativeDecimals = chain.nativeDecimals,
+                        usdtDecimals = chain.usdtDecimals,
+                        nativeSymbol = chain.nativeSymbol,
+                        evmOverview = ov,
+                    )
+                    _uiState.update {
+                        it.copy(overviews = it.overviews + (cacheKey(chain, from) to AsyncLoadState.Success(summary)))
+                    }
                     if (asset == WalletAsset.USDT && amountRaw > ov.usdtRaw) {
                         throw IllegalArgumentException(
                             "USDT 余额不足（可用 ${formatUnits(ov.usdtRaw, chain.usdtDecimals)}）",
@@ -667,6 +738,17 @@ class WalletViewModel(
                     )
                 } else {
                     val inputs = gateway.fetchTronPreparedInputs(from, normalizedTo, asset, amountRaw)
+                    val summary = ChainBalanceSummary(
+                        nativeRaw = BigInteger.valueOf(inputs.overview.nativeSun),
+                        usdtRaw = inputs.overview.usdtRaw,
+                        nativeDecimals = chain.nativeDecimals,
+                        usdtDecimals = chain.usdtDecimals,
+                        nativeSymbol = chain.nativeSymbol,
+                        tronOverview = inputs.overview,
+                    )
+                    _uiState.update {
+                        it.copy(overviews = it.overviews + (cacheKey(chain, from) to AsyncLoadState.Success(summary)))
+                    }
                     if (!inputs.overview.activated) {
                         throw IllegalArgumentException("当前 TRON 地址尚未激活，请先转入少量 TRX")
                     }
@@ -1065,6 +1147,120 @@ class WalletViewModel(
         }
     }
 
+    // =====================================================================
+    // GitHub Releases In-App Updater
+    // =====================================================================
+
+    fun checkForAppUpdate(
+        currentVersionName: String = BuildConfig.VERSION_NAME,
+        isDebugBuild: Boolean = BuildConfig.DEBUG,
+    ) {
+        val current = _uiState.value.appUpdateState
+        if (current is AppUpdateState.Checking || current is AppUpdateState.Downloading) return
+
+        appUpdateJob?.cancel()
+        _uiState.update { it.copy(appUpdateState = AppUpdateState.Checking) }
+        appUpdateJob = viewModelScope.launch {
+            try {
+                when (val result = gateway.checkLatestAppRelease(currentVersionName, isDebugBuild)) {
+                    is AppUpdateCheckResult.UpToDate -> {
+                        _uiState.update {
+                            it.copy(
+                                appUpdateState = AppUpdateState.UpToDate(
+                                    latestTag = result.latestTag,
+                                    releaseUrl = result.releaseUrl,
+                                ),
+                            )
+                        }
+                    }
+                    is AppUpdateCheckResult.UpdateAvailable -> {
+                        _uiState.update {
+                            it.copy(appUpdateState = AppUpdateState.Available(result.release))
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        appUpdateState = AppUpdateState.Error(
+                            message = formatUpdateError(e),
+                            releaseUrl = AppUpdateClient.RELEASES_PAGE_URL,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun downloadAndVerifyAppUpdate() {
+        val cur = _uiState.value.appUpdateState
+        val release = (cur as? AppUpdateState.Available)?.release ?: return
+
+        appUpdateJob?.cancel()
+        val initialTotal = release.apkAsset?.sizeBytes ?: -1L
+        _uiState.update {
+            it.copy(appUpdateState = AppUpdateState.Downloading(release, 0L, initialTotal))
+        }
+        appUpdateJob = viewModelScope.launch {
+            var lastEmitMs = 0L
+            try {
+                val verified = gateway.downloadAndVerifyAppUpdate(release) { downloaded, total ->
+                    val now = System.currentTimeMillis()
+                    if (now - lastEmitMs >= 100L || (total > 0L && downloaded >= total)) {
+                        lastEmitMs = now
+                        _uiState.update {
+                            it.copy(
+                                appUpdateState = AppUpdateState.Downloading(
+                                    release = release,
+                                    downloadedBytes = downloaded,
+                                    totalBytes = total,
+                                ),
+                            )
+                        }
+                    }
+                }
+                _uiState.update {
+                    it.copy(
+                        appUpdateState = AppUpdateState.ReadyToInstall(
+                            release = release,
+                            apkFilePath = verified.file.absolutePath,
+                            sha256Hex = verified.sha256Hex,
+                        ),
+                    )
+                }
+            } catch (e: CancellationException) {
+                _uiState.update {
+                    if (it.appUpdateState is AppUpdateState.Downloading) {
+                        it.copy(appUpdateState = AppUpdateState.Available(release))
+                    } else {
+                        it
+                    }
+                }
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        appUpdateState = AppUpdateState.Error(
+                            message = formatUpdateError(e),
+                            releaseUrl = release.htmlUrl,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelAppUpdateDownload() {
+        val cur = _uiState.value.appUpdateState
+        if (cur is AppUpdateState.Downloading) {
+            appUpdateJob?.cancel()
+            appUpdateJob = null
+            _uiState.update { it.copy(appUpdateState = AppUpdateState.Available(cur.release)) }
+        }
+    }
+
     override fun onCleared() {
         super.onCleared()
         clearUncommittedCredentialsOnStop()
@@ -1085,6 +1281,12 @@ class WalletViewModel(
             is ChainRpcException.HttpStatusException ->
                 "上游节点异常（HTTP ${e.statusCode}）：${e.message}"
             else -> e.message ?: "操作失败"
+        }
+
+        fun formatUpdateError(e: Throwable): String = when (e) {
+            is AppUpdateException.NetworkPermissionDeniedException ->
+                "系统网络权限（Network）已关闭，请在 GrapheneOS 应用权限中开启 Network 后重试"
+            else -> e.message ?: "更新检查或下载失败"
         }
 
         fun formatUnits(raw: BigInteger, decimals: Int, maxFractionDigits: Int = 6): String {

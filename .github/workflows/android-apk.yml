@@ -112,6 +112,29 @@ jobs:
           cargo clippy -p wallet-core -p wallet-android-ffi --all-targets -- -D warnings
           cargo run -p wallet-core --example demo
 
+      - name: Resolve Android versionName & versionCode
+        env:
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          TAG_CANDIDATE=""
+          if [[ "${GITHUB_REF:-}" == refs/tags/* ]]; then
+            TAG_CANDIDATE="${GITHUB_REF_NAME}"
+          elif [[ -n "${INPUT_RELEASE_TAG:-}" ]]; then
+            TAG_CANDIDATE="${INPUT_RELEASE_TAG}"
+          fi
+          if [[ "$TAG_CANDIDATE" =~ ^(android-)?v?([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
+            MAJOR=$((10#${BASH_REMATCH[2]}))
+            MINOR=$((10#${BASH_REMATCH[3]}))
+            PATCH=$((10#${BASH_REMATCH[4]}))
+            VER_NAME="${MAJOR}.${MINOR}.${PATCH}"
+            VER_CODE=$(( MAJOR * 10000 + MINOR * 100 + PATCH ))
+            echo "ANDROID_VERSION_NAME=$VER_NAME" >> "$GITHUB_ENV"
+            echo "ANDROID_VERSION_CODE=$VER_CODE" >> "$GITHUB_ENV"
+            echo "Resolved Android versionName=$VER_NAME versionCode=$VER_CODE from tag=$TAG_CANDIDATE"
+          else
+            echo "Using default Android versionName/versionCode from build.gradle.kts"
+          fi
+
       - name: Build Debug APK & verify 16 KB ELF alignment
         working-directory: android
         run: ./scripts/build-android.sh debug
@@ -136,10 +159,6 @@ jobs:
 
           for apk in "$DEBUG_APK" "$RELEASE_APK"; do
             echo "Auditing manifest for $apk"
-            if "$AAPT2" dump badging "$apk" | grep -q "android.permission.CAMERA"; then
-              echo "ERROR: android.permission.CAMERA found in $apk" >&2
-              exit 1
-            fi
             XMLTREE="$("$AAPT2" dump xmltree --file AndroidManifest.xml "$apk")"
             if ! echo "$XMLTREE" | grep -qE "allowBackup.*(=false|\(type 0x12\)0x0)"; then
               echo "ERROR: android:allowBackup=false missing in $apk" >&2

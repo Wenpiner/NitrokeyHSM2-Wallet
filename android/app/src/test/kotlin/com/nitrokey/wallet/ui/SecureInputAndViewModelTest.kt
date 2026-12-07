@@ -2,6 +2,10 @@ package com.nitrokey.wallet.ui
 
 import android.os.Parcelable
 import androidx.lifecycle.SavedStateHandle
+import com.nitrokey.wallet.data.AppUpdateAsset
+import com.nitrokey.wallet.data.AppUpdateCheckResult
+import com.nitrokey.wallet.data.AppUpdateClient
+import com.nitrokey.wallet.data.AppUpdateRelease
 import com.nitrokey.wallet.data.EvmOverview
 import com.nitrokey.wallet.data.EvmPreparedTx
 import com.nitrokey.wallet.data.HsmConnectionDiagnostics
@@ -13,6 +17,7 @@ import com.nitrokey.wallet.data.TronPreparedInputs
 import com.nitrokey.wallet.data.TronReferenceBlock
 import com.nitrokey.wallet.data.TxChainStatus
 import com.nitrokey.wallet.data.TxHistoryResult
+import com.nitrokey.wallet.data.VerifiedUpdateApk
 import com.nitrokey.wallet.data.WalletAccount
 import com.nitrokey.wallet.data.WalletActionException
 import com.nitrokey.wallet.data.WalletAsset
@@ -32,9 +37,11 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.io.File
 import java.math.BigInteger
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -206,12 +213,100 @@ class SecureInputAndViewModelTest {
         assertEquals(pending, vm.pendingSignedTx.value)
     }
 
-    private class FakeWalletGateway : WalletGateway {
+    @Test
+    fun `transfer screen auto-loads balance and reuses cached success on switch`() = runTest(testDispatcher) {
+        val gateway = FakeWalletGateway(includeSecondAccount = true)
+        val vm = WalletViewModel(SavedStateHandle(), gateway)
+
+        vm.onEnterTransferScreen(keyId = 20, initialChain = WalletChain.ETH)
+        advanceUntilIdle()
+        assertEquals(1, gateway.fetchEvmOverviewCount)
+        assertTrue(
+            vm.uiState.value.overviews[WalletViewModel.cacheKey(WalletChain.ETH, "0x1111111111111111111111111111111111111111")]
+                is AsyncLoadState.Success,
+        )
+
+        // Switching to second account on ETH loads its balance
+        vm.updateTransferAccount(21)
+        advanceUntilIdle()
+        assertEquals(2, gateway.fetchEvmOverviewCount)
+        assertTrue(
+            vm.uiState.value.overviews[WalletViewModel.cacheKey(WalletChain.ETH, "0x2222222222222222222222222222222222222222")]
+                is AsyncLoadState.Success,
+        )
+
+        // Switching back to account 20 reuses the cached Success without extra RPC call
+        vm.updateTransferAccount(20)
+        advanceUntilIdle()
+        assertEquals(2, gateway.fetchEvmOverviewCount)
+
+        // Switching chain to TRON fetches TRON overview
+        vm.updateTransferChain(WalletChain.TRON)
+        advanceUntilIdle()
+        assertEquals(1, gateway.fetchTronOverviewCount)
+        assertTrue(
+            vm.uiState.value.overviews[WalletViewModel.cacheKey(WalletChain.TRON, "T111111111111111111111111111111111")]
+                is AsyncLoadState.Success,
+        )
+    }
+
+    @Test
+    fun `refreshTransferAccountBalance forces fresh RPC even when cached`() = runTest(testDispatcher) {
+        val gateway = FakeWalletGateway()
+        val vm = WalletViewModel(SavedStateHandle(), gateway)
+
+        vm.onEnterTransferScreen(keyId = 20, initialChain = WalletChain.ETH)
+        advanceUntilIdle()
+        assertEquals(1, gateway.fetchEvmOverviewCount)
+
+        vm.refreshTransferAccountBalance()
+        advanceUntilIdle()
+        assertEquals(2, gateway.fetchEvmOverviewCount)
+    }
+
+    @Test
+    fun `removing selected transfer account falls back to remaining account or null`() = runTest(testDispatcher) {
+        val gateway = FakeWalletGateway(includeSecondAccount = true)
+        val vm = WalletViewModel(SavedStateHandle(), gateway)
+
+        vm.onEnterTransferScreen(keyId = 20, initialChain = WalletChain.ETH)
+        advanceUntilIdle()
+        assertEquals(20, vm.uiState.value.transferAccountKeyId)
+
+        vm.removeLocalCachedAccount(20)
+        assertEquals(21, vm.uiState.value.transferAccountKeyId)
+
+        vm.removeLocalCachedAccount(21)
+        assertNull(vm.uiState.value.transferAccountKeyId)
+    }
+
+    @Test
+    fun `checkForAppUpdate and downloadAndVerifyAppUpdate transition to ReadyToInstall`() = runTest(testDispatcher) {
+        val gateway = FakeWalletGateway()
+        val vm = WalletViewModel(SavedStateHandle(), gateway)
+
+        vm.checkForAppUpdate(currentVersionName = "0.1.3", isDebugBuild = false)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.appUpdateState is AppUpdateState.Available)
+
+        vm.downloadAndVerifyAppUpdate()
+        advanceUntilIdle()
+        val ready = vm.uiState.value.appUpdateState as AppUpdateState.ReadyToInstall
+        assertEquals("android-v0.1.4", ready.release.tagName)
+        assertEquals("a".repeat(64), ready.sha256Hex)
+        assertEquals("/tmp/nitrokey-update.apk", ready.apkFilePath)
+    }
+
+    private class FakeWalletGateway(
+        includeSecondAccount: Boolean = false,
+    ) : WalletGateway {
         var importCallCount = 0
         var importErrorToThrow: Exception? = null
         var lastAllowFinalTry = false
         var lastObservedPinBytes: ByteArray? = null
         var lastObservedLabelBytes: ByteArray? = null
+        var fetchEvmOverviewCount = 0
+        var fetchTronOverviewCount = 0
 
         private val account = WalletAccount(
             keyId = 20,
@@ -219,19 +314,32 @@ class SecureInputAndViewModelTest {
             ethAddress = "0x1111111111111111111111111111111111111111",
             tronAddress = "T111111111111111111111111111111111",
         )
+        private val secondAccount = WalletAccount(
+            keyId = 21,
+            accountName = "Backup",
+            ethAddress = "0x2222222222222222222222222222222222222222",
+            tronAddress = "T222222222222222222222222222222222",
+        )
+        private val accounts = if (includeSecondAccount) {
+            mutableListOf(account, secondAccount)
+        } else {
+            mutableListOf(account)
+        }
 
         override fun loadWallet(): WalletSnapshot = WalletSnapshot(
             deviceId = "DEV001",
             deviceName = "Nitrokey HSM 2 (DEV001)",
-            accounts = listOf(account),
+            accounts = accounts.toList(),
             lastSyncTimestamp = 1_700_000_000L,
         )
 
         override fun renameAccount(keyId: Int, nickname: String): WalletAccount =
             account.copy(accountName = nickname)
 
-        override fun removeAccount(keyId: Int): WalletSnapshot =
-            loadWallet().copy(accounts = emptyList())
+        override fun removeAccount(keyId: Int): WalletSnapshot {
+            accounts.removeAll { it.keyId == keyId }
+            return loadWallet()
+        }
 
         override fun parseKeyIdInput(input: String): Int = input.trim().toInt()
 
@@ -323,8 +431,10 @@ class SecureInputAndViewModelTest {
         override fun saveNetworkConfig(config: NetworkConfig): NetworkConfig = config
         override fun restoreDefaultNetworkConfig(): NetworkConfig = NetworkConfig()
         override suspend fun verifyEvmChainId(chain: WalletChain, rpcUrl: String): Long = 1L
-        override suspend fun fetchEvmOverview(chain: WalletChain, address: String): EvmOverview =
-            EvmOverview(BigInteger.TEN.pow(18), BigInteger.TEN.pow(6))
+        override suspend fun fetchEvmOverview(chain: WalletChain, address: String): EvmOverview {
+            fetchEvmOverviewCount++
+            return EvmOverview(BigInteger.TEN.pow(18), BigInteger.TEN.pow(6))
+        }
 
         override suspend fun prepareEvmTxParams(
             chain: WalletChain,
@@ -340,8 +450,9 @@ class SecureInputAndViewModelTest {
         override suspend fun fetchBscTransactions(address: String): TxHistoryResult =
             TxHistoryResult(emptyList(), false)
 
-        override suspend fun fetchTronOverview(address: String): TronOverview =
-            TronOverview(
+        override suspend fun fetchTronOverview(address: String): TronOverview {
+            fetchTronOverviewCount++
+            return TronOverview(
                 activated = true,
                 nativeSun = 100_000_000L,
                 usdtRaw = BigInteger.valueOf(100_000_000L),
@@ -352,6 +463,7 @@ class SecureInputAndViewModelTest {
                 freeNetAvail = 1500L,
                 stakedNetAvail = 0L,
             )
+        }
 
         override suspend fun fetchTronPreparedInputs(
             from: String,
@@ -374,6 +486,38 @@ class SecureInputAndViewModelTest {
         override suspend fun broadcastSignedTx(tx: PendingSignedTx): String = tx.txId
         override suspend fun queryTxStatus(chain: WalletChain, txId: String): TxChainStatus =
             TxChainStatus.ConfirmedSuccess(12346L)
+
+        override suspend fun checkLatestAppRelease(
+            currentVersionName: String,
+            isDebugBuild: Boolean,
+        ): AppUpdateCheckResult = AppUpdateCheckResult.UpdateAvailable(
+            release = AppUpdateRelease(
+                tagName = "android-v0.1.4",
+                title = "android-v0.1.4",
+                releaseNotes = "Release notes",
+                publishedAt = null,
+                htmlUrl = AppUpdateClient.RELEASES_PAGE_URL,
+                apkAsset = AppUpdateAsset(
+                    name = AppUpdateClient.RELEASE_APK_NAME,
+                    sizeBytes = 4_000_000L,
+                    downloadUrl = "https://github.com/Wenpiner/NitrokeyHSM2-Wallet/releases/download/android-v0.1.4/app.apk",
+                ),
+                sha256SumsUrl = "https://github.com/Wenpiner/NitrokeyHSM2-Wallet/releases/download/android-v0.1.4/SHA256SUMS.txt",
+            ),
+        )
+
+        override suspend fun downloadAndVerifyAppUpdate(
+            release: AppUpdateRelease,
+            onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
+        ): VerifiedUpdateApk {
+            onProgress(2_000_000L, 4_000_000L)
+            onProgress(4_000_000L, 4_000_000L)
+            return VerifiedUpdateApk(
+                file = File("/tmp/nitrokey-update.apk"),
+                sha256Hex = "a".repeat(64),
+                tagName = release.tagName,
+            )
+        }
 
         override fun close() {}
     }

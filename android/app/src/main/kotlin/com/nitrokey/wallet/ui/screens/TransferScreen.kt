@@ -1,6 +1,9 @@
 package com.nitrokey.wallet.ui.screens
 
+import android.content.ClipboardManager
+import android.content.Context
 import android.widget.Toast
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -8,30 +11,45 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -40,17 +58,25 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nitrokey.wallet.data.PendingSignedTx
 import com.nitrokey.wallet.data.WalletAsset
 import com.nitrokey.wallet.data.WalletChain
+import com.nitrokey.wallet.ui.AsyncLoadState
 import com.nitrokey.wallet.ui.BroadcastStatus
+import com.nitrokey.wallet.ui.ChainBalanceSummary
 import com.nitrokey.wallet.ui.WalletUiState
+import com.nitrokey.wallet.ui.WalletViewModel
 import com.nitrokey.wallet.ui.components.FinalTryPinAlertDialog
 import com.nitrokey.wallet.ui.components.SecureInputHelpers
 import com.nitrokey.wallet.ui.components.SecurePrivacyInputField
 import com.nitrokey.wallet.ui.components.copyToClipboard
+import com.nitrokey.wallet.ui.theme.safeScaffoldContentWindowInsets
+import com.nitrokey.wallet.ui.theme.safeTopAppBarWindowInsets
 import kotlinx.coroutines.delay
+import java.math.BigInteger
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -61,14 +87,19 @@ fun TransferScreen(
     onSelectAsset: (WalletAsset) -> Unit,
     onToChange: (String) -> Unit,
     onAmountChange: (String) -> Unit,
+    onRefreshBalance: () -> Unit,
+    onOpenQrScanner: () -> Unit,
     onPrepare: () -> Unit,
     onBack: () -> Unit,
 ) {
+    val context = LocalContext.current
     val accounts = uiState.wallet?.accounts.orEmpty()
 
     Scaffold(
+        contentWindowInsets = safeScaffoldContentWindowInsets(),
         topBar = {
             TopAppBar(
+                windowInsets = safeTopAppBarWindowInsets(),
                 title = { Text("发起转账") },
                 navigationIcon = {
                     IconButton(onClick = onBack, enabled = !uiState.prepareBusy) {
@@ -82,6 +113,7 @@ fun TransferScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -91,24 +123,135 @@ fun TransferScreen(
                 return@Column
             }
 
+            val selectedAccount = accounts.firstOrNull { it.keyId == uiState.transferAccountKeyId }
+                ?: accounts.first()
+            val selectedAddress = selectedAccount.addressFor(uiState.transferChain)
+            val selectedOverview = uiState.overviews[WalletViewModel.cacheKey(uiState.transferChain, selectedAddress)]
+                ?: AsyncLoadState.Idle
+            var accountMenuExpanded by remember { mutableStateOf(false) }
+
             Text("选择付款账户", style = MaterialTheme.typography.labelLarge)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                accounts.forEach { acc ->
-                    FilterChip(
-                        selected = acc.keyId == uiState.transferAccountKeyId,
-                        onClick = { onSelectAccount(acc.keyId) },
-                        label = {
-                            Text("${acc.accountName} (#${acc.keyId})")
-                        },
-                    )
+            ExposedDropdownMenuBox(
+                expanded = accountMenuExpanded && !uiState.prepareBusy,
+                onExpandedChange = {
+                    if (!uiState.prepareBusy) {
+                        accountMenuExpanded = it
+                    }
+                },
+            ) {
+                OutlinedTextField(
+                    value = "${selectedAccount.accountName} · CKA_ID ${SecureInputHelpers.formatDualKeyId(selectedAccount.keyId)}",
+                    onValueChange = {},
+                    readOnly = true,
+                    enabled = !uiState.prepareBusy,
+                    singleLine = true,
+                    label = { Text("付款账户") },
+                    trailingIcon = {
+                        ExposedDropdownMenuDefaults.TrailingIcon(
+                            expanded = accountMenuExpanded && !uiState.prepareBusy,
+                        )
+                    },
+                    colors = ExposedDropdownMenuDefaults.outlinedTextFieldColors(),
+                    modifier = Modifier
+                        .menuAnchor(MenuAnchorType.PrimaryNotEditable, enabled = !uiState.prepareBusy)
+                        .fillMaxWidth(),
+                )
+                ExposedDropdownMenu(
+                    expanded = accountMenuExpanded && !uiState.prepareBusy,
+                    onDismissRequest = { accountMenuExpanded = false },
+                ) {
+                    accounts.forEach { acc ->
+                        val isSelected = acc.keyId == selectedAccount.keyId
+                        val accAddr = acc.addressFor(uiState.transferChain)
+                        val accOverview = uiState.overviews[WalletViewModel.cacheKey(uiState.transferChain, accAddr)]
+                            ?: AsyncLoadState.Idle
+                        DropdownMenuItem(
+                            text = {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "${acc.accountName}  (CKA_ID ${SecureInputHelpers.formatDualKeyId(acc.keyId)})",
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = formatShortAddress(accAddr),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    when (accOverview) {
+                                        is AsyncLoadState.Success -> {
+                                            val d = accOverview.data
+                                            Text(
+                                                text = "${WalletViewModel.formatUnits(d.nativeRaw, d.nativeDecimals, 6)} ${d.nativeSymbol} · " +
+                                                    "${WalletViewModel.formatUnits(d.usdtRaw, d.usdtDecimals, 2)} USDT",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                            )
+                                        }
+                                        AsyncLoadState.Loading -> {
+                                            Text(
+                                                text = "查询余额中…",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        is AsyncLoadState.Error -> {
+                                            Text(
+                                                text = "余额查询失败",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.error,
+                                            )
+                                        }
+                                        AsyncLoadState.Idle -> {
+                                            Text(
+                                                text = "选中后自动查询余额",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                }
+                            },
+                            trailingIcon = {
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = "已选中",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            },
+                            onClick = {
+                                accountMenuExpanded = false
+                                onSelectAccount(acc.keyId)
+                            },
+                        )
+                    }
                 }
             }
 
+            TransferAccountBalanceCard(
+                chain = uiState.transferChain,
+                asset = uiState.transferAsset,
+                address = selectedAddress,
+                overviewState = selectedOverview,
+                busy = uiState.prepareBusy,
+                onRefresh = onRefreshBalance,
+            )
+
             Text("选择网络", style = MaterialTheme.typography.labelLarge)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 WalletChain.entries.forEach { chain ->
                     FilterChip(
                         selected = chain == uiState.transferChain,
+                        enabled = !uiState.prepareBusy,
                         onClick = { onSelectChain(chain) },
                         label = { Text(chain.name) },
                     )
@@ -116,14 +259,21 @@ fun TransferScreen(
             }
 
             Text("选择资产", style = MaterialTheme.typography.labelLarge)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 FilterChip(
                     selected = uiState.transferAsset == WalletAsset.NATIVE,
+                    enabled = !uiState.prepareBusy,
                     onClick = { onSelectAsset(WalletAsset.NATIVE) },
                     label = { Text(uiState.transferChain.nativeSymbol) },
                 )
                 FilterChip(
                     selected = uiState.transferAsset == WalletAsset.USDT,
+                    enabled = !uiState.prepareBusy,
                     onClick = { onSelectAsset(WalletAsset.USDT) },
                     label = { Text("USDT (${uiState.transferChain.tokenStandard})") },
                 )
@@ -134,9 +284,46 @@ fun TransferScreen(
                 onValueChange = onToChange,
                 enabled = !uiState.prepareBusy,
                 singleLine = true,
-                label = { Text("收款地址（粘贴并核验校验和）") },
+                label = { Text("收款地址（支持扫码/粘贴，并核验校验和）") },
                 placeholder = {
                     Text(if (uiState.transferChain.isEvm) "0x..." else "T...")
+                },
+                keyboardOptions = KeyboardOptions(
+                    autoCorrectEnabled = false,
+                    imeAction = ImeAction.Next,
+                ),
+                trailingIcon = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            enabled = !uiState.prepareBusy,
+                            onClick = onOpenQrScanner,
+                        ) {
+                            Icon(Icons.Default.QrCodeScanner, contentDescription = "扫码填入收款地址")
+                        }
+                        if (uiState.transferTo.isEmpty()) {
+                            IconButton(
+                                enabled = !uiState.prepareBusy,
+                                onClick = {
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    val pasted = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
+                                    if (pasted.isNotEmpty()) {
+                                        onToChange(pasted)
+                                    } else {
+                                        Toast.makeText(context, "剪贴板为空", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                            ) {
+                                Icon(Icons.Default.ContentPaste, contentDescription = "粘贴地址")
+                            }
+                        } else {
+                            IconButton(
+                                enabled = !uiState.prepareBusy,
+                                onClick = { onToChange("") },
+                            ) {
+                                Icon(Icons.Default.Clear, contentDescription = "清空地址")
+                            }
+                        }
+                    }
                 },
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -151,6 +338,42 @@ fun TransferScreen(
                     Text("金额 ($sym)")
                 },
                 placeholder = { Text("0.0") },
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Decimal,
+                    imeAction = ImeAction.Done,
+                ),
+                supportingText = if (selectedOverview is AsyncLoadState.Success) {
+                    {
+                        val d = selectedOverview.data
+                        val text = if (uiState.transferAsset == WalletAsset.USDT) {
+                            "可用余额：${WalletViewModel.formatUnits(d.usdtRaw, d.usdtDecimals, d.usdtDecimals)} USDT"
+                        } else {
+                            "可用余额：${WalletViewModel.formatUnits(d.nativeRaw, d.nativeDecimals, 6)} ${d.nativeSymbol}（需预留少量用于手续费）"
+                        }
+                        Text(text)
+                    }
+                } else {
+                    null
+                },
+                trailingIcon = if (
+                    uiState.transferAsset == WalletAsset.USDT &&
+                    selectedOverview is AsyncLoadState.Success &&
+                    selectedOverview.data.usdtRaw > BigInteger.ZERO
+                ) {
+                    {
+                        TextButton(
+                            enabled = !uiState.prepareBusy,
+                            onClick = {
+                                val d = selectedOverview.data
+                                onAmountChange(WalletViewModel.formatUnits(d.usdtRaw, d.usdtDecimals, d.usdtDecimals))
+                            },
+                        ) {
+                            Text("全部")
+                        }
+                    }
+                } else {
+                    null
+                },
                 modifier = Modifier.fillMaxWidth(),
             )
 
@@ -168,8 +391,8 @@ fun TransferScreen(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 if (uiState.prepareBusy) {
-                    CircularProgressIndicator(modifier = Modifier.height(18.dp), strokeWidth = 2.dp)
-                    Spacer(Modifier.padding(6.dp))
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
                     Text("正在估算手续费…")
                 } else {
                     Text("估算手续费并进入签名认证")
@@ -178,6 +401,116 @@ fun TransferScreen(
         }
     }
 }
+
+@Composable
+private fun TransferAccountBalanceCard(
+    chain: WalletChain,
+    asset: WalletAsset,
+    address: String,
+    overviewState: AsyncLoadState<ChainBalanceSummary>,
+    busy: Boolean,
+    onRefresh: () -> Unit,
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "账户余额与状态（${chain.displayName}）",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                IconButton(
+                    onClick = onRefresh,
+                    enabled = !busy && overviewState !is AsyncLoadState.Loading,
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = "刷新余额",
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+
+            Text(
+                text = address,
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = FontFamily.Monospace,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            when (overviewState) {
+                AsyncLoadState.Idle, AsyncLoadState.Loading -> {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Text("正在查询链上余额…", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                is AsyncLoadState.Success -> {
+                    val data = overviewState.data
+                    val nativeSelected = asset == WalletAsset.NATIVE
+                    val usdtSelected = asset == WalletAsset.USDT
+                    Text(
+                        text = "${WalletViewModel.formatUnits(data.nativeRaw, data.nativeDecimals, 6)} ${data.nativeSymbol}" +
+                            if (nativeSelected) "（当前转出资产）" else "",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = if (nativeSelected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (nativeSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = "${WalletViewModel.formatUnits(data.usdtRaw, data.usdtDecimals, 2)} USDT (${chain.tokenStandard})" +
+                            if (usdtSelected) "（当前转出资产）" else "",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = if (usdtSelected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (usdtSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    )
+                    data.tronOverview?.let { tron ->
+                        if (!tron.activated) {
+                            Text(
+                                text = "该 TRON 地址尚未激活，请先转入少量 TRX 激活后再发起转账",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        } else {
+                            Text(
+                                text = "能量可用 ${tron.energyAvail} / ${tron.energyLimit} · 带宽可用 ${tron.netAvail} / ${tron.netLimit}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                is AsyncLoadState.Error -> {
+                    Text(
+                        text = "余额查询失败：${overviewState.message}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    TextButton(
+                        onClick = onRefresh,
+                        enabled = !busy,
+                    ) {
+                        Text("重试查询")
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatShortAddress(address: String): String =
+    if (address.length > 22) "${address.take(10)}…${address.takeLast(8)}" else address
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -209,8 +542,10 @@ fun SignAuthScreen(
     }
 
     Scaffold(
+        contentWindowInsets = safeScaffoldContentWindowInsets(),
         topBar = {
             TopAppBar(
+                windowInsets = safeTopAppBarWindowInsets(),
                 title = { Text("确认交易并硬件签名") },
                 navigationIcon = {
                     IconButton(onClick = onBack, enabled = !uiState.signBusy) {
@@ -224,6 +559,7 @@ fun SignAuthScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -329,8 +665,12 @@ fun SignedBroadcastScreen(
     val context = LocalContext.current
 
     Scaffold(
+        contentWindowInsets = safeScaffoldContentWindowInsets(),
         topBar = {
-            TopAppBar(title = { Text("已签名待广播") })
+            TopAppBar(
+                windowInsets = safeTopAppBarWindowInsets(),
+                title = { Text("已签名待广播") },
+            )
         },
     ) { padding ->
         if (pending == null) {

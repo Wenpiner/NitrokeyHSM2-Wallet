@@ -23,7 +23,7 @@
 | JNA | `net.java.dev.jna:jna:5.16.0@aar` | `>= 5.15.0` 确保 `libjnidispatch.so` 满足 16 KB 页对齐 |
 | Compose BOM / Navigation | `2025.01.00` / `2.8.5` | Jetpack Compose Material 3 与全屏路由导航 |
 | OkHttp / `kotlinx-serialization-json` | `4.12.0` / `1.7.3` | HTTPS RPC 客户端（禁用重定向）与纯 Kotlin JSON 解析 |
-| ZXing Core | `3.5.3` | 本地收款地址二维码矩阵生成（无 `CAMERA` 权限） |
+| ZXing Core / CameraX | `3.5.3` / `1.4.1` | 本地收款地址二维码生成，以及按需申请 `CAMERA` 权限的本地扫码识别（无 Play Services） |
 
 其他 Android SDK 要求：`compileSdk = 35`、`targetSdk = 35`、`minSdk = 29`（Android 10+），默认仅构建 `arm64-v8a`。
 
@@ -140,8 +140,7 @@ apkanalyzer manifest print android/app/build/outputs/apk/release/app-release-uns
 ```
 
 核对项：
-* 仅申请 `android.permission.INTERNET` 与 `<uses-feature android:name="android.hardware.usb.host" android:required="false" />`；
-* **绝不包含** `android.permission.CAMERA`；
+* 仅申请 `android.permission.INTERNET`、按需使用的 `android.permission.CAMERA`（仅点击扫码时请求运行时授权）与 `android.permission.REQUEST_INSTALL_PACKAGES`（仅用于设置页固定 GitHub 仓库 `Wenpiner/NitrokeyHSM2-Wallet` Release 经过 `SHA256SUMS.txt` 校验后的应用内安装更新），且声明 `<uses-feature android:name="android.hardware.usb.host" android:required="false" />` 与 `<uses-feature android:name="android.hardware.camera" android:required="false" />`；
 * `<application>` 包含 `android:allowBackup="false"`、`android:extractNativeLibs="false"` 与 `android:networkSecurityConfig="@xml/network_security_config"`（全应用禁止明文 HTTP）。
 
 ### 3.5 GitHub Actions 云端编译与发布（无需本地 NDK）
@@ -172,7 +171,7 @@ apkanalyzer manifest print android/app/build/outputs/apk/release/app-release-uns
 3. **CI 自动验证范围（全程离线、不接触任何物理 HSM）**：
    * Rust 单元测试、静态检查与演示：`cargo test -p wallet-core`、`cargo test -p wallet-android-ffi`、`cargo clippy -p wallet-core -p wallet-android-ffi --all-targets -- -D warnings`、`cargo run -p wallet-core --example demo`。
    * Android 构建、单测与静态审计：`./scripts/build-android.sh debug`、`./gradlew testDebugUnitTest lintDebug`、`./scripts/build-android.sh release`。
-   * 16 KB 页对齐与清单安全校验：通过 `llvm-readelf -l` 检查 `.so` 的 `PT_LOAD` `0x4000` 对齐、通过 `zipalign -c -P 16 -v 4` 检查 APK ZIP 页对齐，并通过 `aapt2` 验证不含 `android.permission.CAMERA` 且启用了 `allowBackup=false` 与 `extractNativeLibs=false`。
+   * 16 KB 页对齐与清单安全校验：通过 `llvm-readelf -l` 检查 `.so` 的 `PT_LOAD` `0x4000` 对齐、通过 `zipalign -c -P 16 -v 4` 检查 APK ZIP 页对齐，并通过 `aapt2` 验证启用了 `allowBackup=false` 与 `extractNativeLibs=false`。
 
 ---
 
@@ -262,7 +261,7 @@ GrapheneOS 默认会严格限制锁屏状态下的 USB 数据连接：
 2. **无屏硬件盲签风险（防不住什么）**：
    * **Nitrokey HSM 2 没有独立屏幕和物理确认按键**。交易构建、收款地址与金额展示以及哈希计算全部在手机端完成，HSM 芯片只接收 32 字节摘要。
    * **如果手机系统已被攻陷**（例如遭受 0day 提权或恶意无障碍/系统级植入），攻击者仍无法从 HSM 导出私钥，但**可以篡改界面展示内容诱骗盲签（显示 A 地址、实际签发 B 地址），或在插卡期间截获输入的 PIN**。
-   * 应用已移除 `WebView`（无 Chromium/V8 攻击面）与 `CAMERA` 权限，主窗口及全屏认证页与高危确认弹窗均启用 `FLAG_SECURE`（防截屏/录屏与最近任务预览）及 `filterTouchesWhenObscured`（防界面覆盖点击劫持），密码框启用 `IME_FLAG_NO_PERSONALIZED_LEARNING` 与禁用自动填充，但这些均不能替代专用硬件钱包的独立屏幕物理核对。
+   * 应用已移除 `WebView`（无 Chromium/V8 攻击面），`CAMERA` 权限仅在用户主动打开转账扫码时按需请求且全程本地解码（无照片存档/无上传），主窗口及全屏认证页与高危确认弹窗均启用 `FLAG_SECURE`（防截屏/录屏与最近任务预览）及 `filterTouchesWhenObscured`（防界面覆盖点击劫持），密码框启用 `IME_FLAG_NO_PERSONALIZED_LEARNING` 与禁用自动填充，但这些均不能替代专用硬件钱包的独立屏幕物理核对。
 3. **跨语言与 ART 堆瞬时内存残留边界**：
    * 输入 `PIN` 与 `CKA_LABEL` 时，Jetpack Compose 文本输入状态在被触发 GC 前可能短暂存在 ART 堆字符串快照；在提交后 Kotlin 层会转换为临时 `ByteArray` 并在 `finally` 块中执行 `.fill(0)`，`onStop` 时也会立即清除界面未提交的凭据缓冲。
    * 经 UniFFI 跨越 Kotlin / JNA / Rust FFI 边界传递 `ByteArray` 时，会短暂经过 JNA / `RustBuffer` 临时缓冲分配；进入 Rust 后立即移入 `SafePin` / `ZeroizingLabel`（`ZeroizeOnDrop`）。在普通 Android 上，临时缓冲释放时不保证立即按字节归零；**在 GrapheneOS 上，`hardened_malloc` 会在释放时立即清零内存页**，从而显著缩短残留窗口。

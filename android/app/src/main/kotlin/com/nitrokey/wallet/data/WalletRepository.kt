@@ -226,11 +226,22 @@ interface WalletGateway : Closeable {
     suspend fun fetchTronTransactions(address: String): TxHistoryResult
     suspend fun broadcastSignedTx(tx: PendingSignedTx): String
     suspend fun queryTxStatus(chain: WalletChain, txId: String): TxChainStatus
+
+    suspend fun checkLatestAppRelease(
+        currentVersionName: String,
+        isDebugBuild: Boolean,
+    ): AppUpdateCheckResult
+
+    suspend fun downloadAndVerifyAppUpdate(
+        release: AppUpdateRelease,
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
+    ): VerifiedUpdateApk
 }
 
 /**
  * Production repository bridging UniFFI [WalletCoreSession], per-operation [UsbCcidBridge]
- * running on a dedicated single-thread USB executor, [NetworkConfigStore], and [ChainRpcClient].
+ * running on a dedicated single-thread USB executor, [NetworkConfigStore], [ChainRpcClient],
+ * and [AppUpdateClient].
  *
  * All credential buffers (`pinBytes` and `labelBytes`) are unconditionally zeroized via `.fill(0)`
  * in `finally` blocks, and `FinalTryConfirmationRequired` never triggers any automatic retry.
@@ -241,6 +252,7 @@ class WalletRepository(
     private val rpcClient: ChainRpcClient = ChainRpcClient(
         configProvider = { networkConfigStore.load() },
     ),
+    private val appUpdateClient: AppUpdateClient = AppUpdateClient(),
 ) : WalletGateway {
 
     private val appContext = context.applicationContext
@@ -494,6 +506,20 @@ class WalletRepository(
             WalletChain.ETH, WalletChain.BSC -> rpcClient.queryEvmTxStatus(chain, txId)
             WalletChain.TRON -> rpcClient.queryTronTxStatus(txId)
         }
+
+    override suspend fun checkLatestAppRelease(
+        currentVersionName: String,
+        isDebugBuild: Boolean,
+    ): AppUpdateCheckResult = appUpdateClient.checkLatestRelease(currentVersionName, isDebugBuild)
+
+    override suspend fun downloadAndVerifyAppUpdate(
+        release: AppUpdateRelease,
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
+    ): VerifiedUpdateApk = appUpdateClient.downloadAndVerifyApk(
+        release = release,
+        updatesDir = File(appContext.cacheDir, "updates"),
+        onProgress = onProgress,
+    )
 
     override fun close() {
         cancelActiveUsbOperation()

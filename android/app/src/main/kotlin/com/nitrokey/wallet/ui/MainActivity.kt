@@ -8,13 +8,20 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.union
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarDefaults
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -31,6 +38,7 @@ import androidx.navigation.navArgument
 import com.nitrokey.wallet.ui.screens.AccountDetailScreen
 import com.nitrokey.wallet.ui.screens.HomeScreen
 import com.nitrokey.wallet.ui.screens.ImportAccountScreen
+import com.nitrokey.wallet.ui.screens.QrScannerScreen
 import com.nitrokey.wallet.ui.screens.SettingsScreen
 import com.nitrokey.wallet.ui.screens.SignAuthScreen
 import com.nitrokey.wallet.ui.screens.SignedBroadcastScreen
@@ -86,6 +94,7 @@ private object Routes {
     const val IMPORT = "import"
     const val ACCOUNT_DETAIL = "account/{keyId}"
     const val TRANSFER = "transfer"
+    const val QR_SCAN = "qr_scan"
     const val SIGN_AUTH = "sign_auth"
     const val BROADCAST = "broadcast"
     const val SETTINGS = "settings"
@@ -104,9 +113,14 @@ private fun NitrokeyWalletApp(viewModel: WalletViewModel) {
     val showBottomBar = currentRoute in setOf(Routes.HOME, Routes.TRANSFER, Routes.SETTINGS)
 
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
             if (showBottomBar) {
-                NavigationBar {
+                NavigationBar(
+                    windowInsets = NavigationBarDefaults.windowInsets.union(
+                        WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
+                    ),
+                ) {
                     NavigationBarItem(
                         selected = currentRoute == Routes.HOME,
                         onClick = {
@@ -146,7 +160,9 @@ private fun NitrokeyWalletApp(viewModel: WalletViewModel) {
         NavHost(
             navController = navController,
             startDestination = Routes.HOME,
-            modifier = Modifier.padding(innerPadding),
+            modifier = Modifier
+                .padding(innerPadding)
+                .consumeWindowInsets(innerPadding),
         ) {
             composable(Routes.HOME) {
                 HomeScreen(
@@ -229,10 +245,25 @@ private fun NitrokeyWalletApp(viewModel: WalletViewModel) {
                     onSelectAsset = viewModel::updateTransferAsset,
                     onToChange = viewModel::updateTransferTo,
                     onAmountChange = viewModel::updateTransferAmount,
+                    onRefreshBalance = viewModel::refreshTransferAccountBalance,
+                    onOpenQrScanner = {
+                        navController.navigate(Routes.QR_SCAN) { launchSingleTop = true }
+                    },
                     onPrepare = {
                         viewModel.prepareTransfer {
                             navController.navigate(Routes.SIGN_AUTH)
                         }
+                    },
+                    onBack = { navController.popBackStack() },
+                )
+            }
+
+            composable(Routes.QR_SCAN) {
+                QrScannerScreen(
+                    chain = uiState.transferChain,
+                    onAddressScanned = { scannedAddress ->
+                        viewModel.updateTransferTo(scannedAddress)
+                        navController.popBackStack()
                     },
                     onBack = { navController.popBackStack() },
                 )
@@ -283,6 +314,9 @@ private fun NitrokeyWalletApp(viewModel: WalletViewModel) {
                     onTestHsm = viewModel::testHsmConnection,
                     onCancelHsmTest = viewModel::cancelActiveUsbOperation,
                     onDismissDiagnostics = viewModel::dismissDiagnosticsDialog,
+                    onCheckUpdate = viewModel::checkForAppUpdate,
+                    onDownloadUpdate = viewModel::downloadAndVerifyAppUpdate,
+                    onCancelUpdateDownload = viewModel::cancelAppUpdateDownload,
                 )
             }
         }

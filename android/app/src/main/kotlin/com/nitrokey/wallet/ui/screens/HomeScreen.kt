@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -54,6 +55,8 @@ import com.nitrokey.wallet.ui.components.DualFormatKeyIdField
 import com.nitrokey.wallet.ui.components.FinalTryPinAlertDialog
 import com.nitrokey.wallet.ui.components.SecureInputHelpers
 import com.nitrokey.wallet.ui.components.SecurePrivacyInputField
+import com.nitrokey.wallet.ui.theme.safeScaffoldContentWindowInsets
+import com.nitrokey.wallet.ui.theme.safeTopAppBarWindowInsets
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -75,8 +78,10 @@ fun HomeScreen(
     val isRefreshing = uiState.overviews.values.any { it is AsyncLoadState.Loading }
 
     Scaffold(
+        contentWindowInsets = safeScaffoldContentWindowInsets(),
         topBar = {
             TopAppBar(
+                windowInsets = safeTopAppBarWindowInsets(),
                 title = {
                     Column {
                         Text("Nitrokey HSM 2 钱包", fontWeight = FontWeight.SemiBold)
@@ -404,8 +409,10 @@ fun ImportAccountScreen(
     }
 
     Scaffold(
+        contentWindowInsets = safeScaffoldContentWindowInsets(),
         topBar = {
             TopAppBar(
+                windowInsets = safeTopAppBarWindowInsets(),
                 title = { Text("导入 HSM 账户") },
                 navigationIcon = {
                     IconButton(onClick = onBack, enabled = !uiState.importBusy) {
@@ -419,6 +426,7 @@ fun ImportAccountScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),

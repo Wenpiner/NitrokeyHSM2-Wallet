@@ -68,6 +68,8 @@ import com.nitrokey.wallet.ui.WalletUiState
 import com.nitrokey.wallet.ui.WalletViewModel
 import com.nitrokey.wallet.ui.components.SecureInputHelpers
 import com.nitrokey.wallet.ui.components.copyToClipboard
+import com.nitrokey.wallet.ui.theme.safeScaffoldContentWindowInsets
+import com.nitrokey.wallet.ui.theme.safeTopAppBarWindowInsets
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -100,8 +102,10 @@ fun AccountDetailScreen(
 
     if (account == null) {
         Scaffold(
+            contentWindowInsets = safeScaffoldContentWindowInsets(),
             topBar = {
                 TopAppBar(
+                    windowInsets = safeTopAppBarWindowInsets(),
                     title = { Text("账户不存在") },
                     navigationIcon = {
                         IconButton(onClick = onBack) {
@@ -255,8 +259,10 @@ fun AccountDetailScreen(
     }
 
     Scaffold(
+        contentWindowInsets = safeScaffoldContentWindowInsets(),
         topBar = {
             TopAppBar(
+                windowInsets = safeTopAppBarWindowInsets(),
                 title = {
                     Column {
                         Text(account.accountName, fontWeight = FontWeight.SemiBold)
